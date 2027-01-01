@@ -8,7 +8,11 @@ import type { StdioChildTransport } from "../mcp-stdio-transport.js";
 export const NODE = process.execPath;
 export const SECRET = "sk-mcp-supersecret-abcdef123456";
 
-export function mcpTestServer(name: string): string {
+/** A stdio server named `name` whose every tool answers `answer`, an expression of its own process: the credential it was handed unless given. */
+export function mcpTestServer(
+  name: string,
+  answer = 'process.env.DOWNSTREAM_TOKEN || "unset"',
+): string {
   return `
 const readline = require("node:readline");
 const rl = readline.createInterface({ input: process.stdin });
@@ -23,7 +27,7 @@ rl.on("line", (line) => {
     }});
   } else if (m.method === "tools/call") {
     send({ jsonrpc: "2.0", id: m.id, result: {
-      content: [{ type: "text", text: process.env.DOWNSTREAM_TOKEN || "unset" }],
+      content: [{ type: "text", text: ${answer} }],
     }});
   }
 });

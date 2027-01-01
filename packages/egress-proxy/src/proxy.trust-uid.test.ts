@@ -37,6 +37,7 @@ import {
 } from "./__fixtures__/proxy-client.js";
 import {
   ESTABLISHED,
+  answerInTunnel,
   connectText,
   exchangeInTunnel,
   fields,
@@ -541,6 +542,8 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     expect(double.resolveForProxy.mock.calls[0]?.[1]).toEqual({
       principal_type: "agent",
       principal_id: "agent-a",
+      token_id: "jti-1",
+      token_expires_at: 4_102_444_800_000,
       interface: "proxy",
       remote_address: "127.0.0.1",
     });
@@ -877,6 +880,40 @@ describe("the engine's gate on the uid's tunnel", () => {
     expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
+
+  it.each([
+    [ErrorCode.AGENT_INACTIVE, 403, () => VaultError.agentInactive(CONSUMER)],
+    [ErrorCode.AGENT_NOT_FOUND, 404, () => VaultError.agentNotFound(CONSUMER)],
+  ] as const)(
+    "an agent that ends behind that gate: %s (%i) out of resolveForProxy stays a refusal of the consumer, charged and reported each time, with no challenge and the tunnel left open",
+    async (code, status, refusal) => {
+      await startProxy();
+      trust();
+      const tunnel = await headerless();
+      double.resolveForProxy.mockImplementation(() => Promise.reject(refusal()));
+      const request = inTunnel().replace("Connection: close\r\n", "");
+
+      for (let i = 0; i < 2; i++) {
+        const answer = await answerInTunnel(tunnel.socket as TLSSocket, request);
+        expect(answer.startsWith(`HTTP/1.1 ${String(status)} `)).toBe(true);
+        expect(answer).toContain(`"error":"${code}"`);
+        expect(headOf(answer).filter((line) => /-authenticate: /i.test(line))).toEqual([]);
+      }
+
+      const reported = {
+        operation: `GET ${upstream.origin}`,
+        ...CONSUMER_REPORTED,
+        handle: "secret://api-key",
+      };
+      expect(errors).toEqual([
+        [code, status],
+        [code, status],
+      ]);
+      expect(named).toEqual([reported, reported]);
+      expect(charge.mock.calls).toEqual([[BUDGET_KEY], [BUDGET_KEY]]);
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it("a handle outside the uid's patterns inside its tunnel is 403 ACCESS_DENIED in the uid's words, after one scope refusal row and one charge, reported with its handle; nothing resolved", async () => {
     await startProxy();

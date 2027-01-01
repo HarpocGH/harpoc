@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { Client } from "@modelcontextprotocol/client";
 import type { McpProtocolRevision } from "@harpoc/shared";
 import { ErrorCode, MAX_MCP_STDERR_BYTES } from "@harpoc/shared";
-import { POLICY, STDIO_CONFIG, mcpAction, secretBytes } from "./__fixtures__/mcp-downstream.js";
+import {
+  POLICY,
+  STDIO_CONFIG,
+  TEST_SERVER,
+  mcpAction,
+  recordingLogger,
+  secretBytes,
+} from "./__fixtures__/mcp-downstream.js";
 import { isAlive, leashedHold, untilGone } from "./__fixtures__/spawn-children.js";
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
@@ -223,6 +232,131 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
     expect(Date.now() - t0).toBeLessThan(6_000);
     expect(transport.pid).toBeUndefined();
   }, 20_000);
+});
+
+describe("StdioChildTransport — a descendant that holds the ended server's pipes", () => {
+  /** Built: a process of its own cannot load the source. */
+  const TRANSPORT = new URL("../../dist/injection/mcp-stdio-transport.js", import.meta.url).href;
+  const HOLD_MS = 120_000;
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harpoc-mcp-holder-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  /** Starts `g`, which inherits the server's three pipes and outlives it. */
+  const startHolder = (does = ""): string =>
+    `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${does} ${leashedHold(dir, HOLD_MS)}`)}], { stdio: "inherit", detached: true, windowsHide: true });
+     g.unref();`;
+
+  it.each([
+    { end: "close()", ending: "await transport.close();" },
+    { end: "killSync()", ending: "transport.killSync();" },
+    {
+      end: "the server's own exit",
+      ending: `await transport.send({ jsonrpc: "2.0", method: "leave" });`,
+    },
+  ])(
+    "a one-shot process exits behind $end, none of the server's handles live",
+    async ({ ending }) => {
+      const told = join(dir, "told.json");
+      const server = `${startHolder()}
+        process.stderr.write("pid=" + String(g.pid) + "\\n");
+        process.stdin.on("data", () => process.exit(0));
+        process.stdin.on("end", () => process.exit(0));`;
+      const script = `
+        import { writeFileSync } from "node:fs";
+        import { setTimeout as sleep } from "node:timers/promises";
+        const { StdioChildTransport } = await import(${JSON.stringify(TRANSPORT)});
+        const live = () =>
+          process.getActiveResourcesInfo().filter((name) => name === "ProcessWrap" || name === "PipeWrap").sort();
+        const before = live();
+        const transport = new StdioChildTransport({
+          resolvedCommand: process.execPath,
+          args: ["-e", ${JSON.stringify(server)}],
+          env: {},
+        });
+        await transport.start();
+        let pid;
+        while (!(pid = /pid=(\\d+)\\n/.exec(transport.stderrTail.toString()))) await sleep(20);
+        const running = live();
+        ${ending}
+        while (live().includes("ProcessWrap")) await sleep(20);
+        writeFileSync(${JSON.stringify(told)}, JSON.stringify({ holder: Number(pid[1]), before, running, ended: live() }));`;
+      const oneShot = spawn(NODE, ["--input-type=module", "-e", script], {
+        stdio: ["ignore", "ignore", "pipe"],
+        windowsHide: true,
+        timeout: 20_000,
+        killSignal: "SIGKILL",
+      });
+      let stderr = "";
+      oneShot.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+      const exit = await once(oneShot, "exit");
+
+      expect(existsSync(told), stderr).toBe(true);
+      const { holder, before, running, ended } = JSON.parse(readFileSync(told, "utf8")) as {
+        holder: number;
+        before: string[];
+        running: string[];
+        ended: string[];
+      };
+      // Else a node that names the handles otherwise would compare two empty lists below.
+      expect(running).toEqual(
+        [...before, "PipeWrap", "PipeWrap", "PipeWrap", "ProcessWrap"].sort(),
+      );
+      expect({ exit, ended }).toEqual({ exit: [0, null], ended: before });
+      expect(isAlive(holder)).toBe(true);
+    },
+    40_000,
+  );
+
+  it("control: a process that stays alive reads on, and the crash row's tail holds what the descendant wrote after the server's exit", async () => {
+    const go = join(dir, "go");
+    const server = `${startHolder(
+      `const look = setInterval(() => {
+         if (!require("node:fs").existsSync(${JSON.stringify(go)})) return;
+         clearInterval(look);
+         process.stderr.write("the descendant's words\\n", () => process.exit(0));
+       }, 20);`,
+    )}
+      process.stderr.write("the server's words\\n");
+      ${TEST_SERVER}`;
+    const { logger, rows } = recordingLogger();
+    const registry = new McpConnectionRegistry(logger);
+    const injector = new McpInjector(logger, registry);
+    const run = (tool: string) =>
+      injector.executeWithSecret(
+        mcpAction(tool),
+        secretBytes(),
+        POLICY,
+        { ...STDIO_CONFIG, args: ["-e", server] },
+        "secret-holder-1",
+      );
+    const crashes = () => rows.filter((row) => row.eventType === "mcp.crash");
+    try {
+      await run("echo");
+      const exited = once(vi.mocked(spawn).mock.results.at(-1)?.value as ChildProcess, "exit");
+      const crashed = quiet(run("crash"));
+      await exited;
+      expect(crashes()).toEqual([]);
+
+      writeFileSync(go, "");
+      await expectVaultError(() => crashed, ErrorCode.MCP_SERVER_CRASHED);
+
+      expect(crashes().map((row) => row.detail)).toEqual([
+        expect.objectContaining({
+          exit_code: 7,
+          stderr_tail: "the server's words\nthe descendant's words\n",
+        }),
+      ]);
+    } finally {
+      await registry.closeAll("test_cleanup");
+    }
+  }, 40_000);
 });
 
 describe.runIf(process.platform !== "win32")(

@@ -382,13 +382,13 @@ const ROWS: Row[] = [
   },
   // The attach step writes through the engine
   // directly — `rotate` on the handle, the cert.issue event type, the caller on
-  // the write and on the status read.
+  // the write, whose answer it prints.
   {
     argv: ["cert", "attach", "secret://k", "--cert", CERT_PATH],
     permission: "rotate",
     call: "updateCertificate",
     resolve: AuditEventType.CERT_ISSUE,
-    callerArg: { updateCertificate: 4, getCertificateStatus: 1 },
+    callerArg: { updateCertificate: 4 },
   },
   // The three creation-scoped cert commands take the same shape `secret set`
   // does — one row apiece, `create` as the permission — because `create` is not
@@ -553,7 +553,7 @@ describe("token permission map", () => {
       token_endpoint_auth_method: "client_secret_post",
     });
     mockEngine.refreshOAuthToken.mockResolvedValue(2_000_000_000_000);
-    mockEngine.updateCertificate.mockResolvedValue(undefined);
+    mockEngine.updateCertificate.mockResolvedValue(CERT_STATUS);
     mockEngine.getCertificateStatus.mockReturnValue(CERT_STATUS);
     mockEngine.registerAgent.mockReturnValue(AGENT);
     mockEngine.getAgent.mockReturnValue(AGENT);
@@ -617,7 +617,13 @@ describe("token permission map", () => {
         await expect(run([...argv, "--token", "jwt-value"])).rejects.toThrow("process.exit");
         expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
           [
-            { principal_type: "agent", principal_id: "agent-1", interface: "cli" },
+            {
+              principal_type: "agent",
+              principal_id: "agent-1",
+              token_id: "jti-1",
+              token_expires_at: 2_000_000_000_000,
+              interface: "cli",
+            },
             commandPathOf(argv),
             "permission",
           ],

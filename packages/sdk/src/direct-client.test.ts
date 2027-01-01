@@ -449,7 +449,11 @@ describe("DirectClient", () => {
     });
 
     expect(policy.id).toBe("p1");
-    expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://key");
+    expect(engine.resolveSecretId).toHaveBeenCalledWith(
+      "secret://key",
+      undefined,
+      AuditEventType.POLICY_GRANT,
+    );
     expect(engine.grantPolicy).toHaveBeenCalledWith(
       {
         secretId: "uuid-1",
@@ -467,7 +471,11 @@ describe("DirectClient", () => {
     const client = new DirectClient(engine as never);
 
     await client.revokePolicy("secret://key", "p1");
-    expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://key");
+    expect(engine.resolveSecretId).toHaveBeenCalledWith(
+      "secret://key",
+      undefined,
+      AuditEventType.POLICY_REVOKE,
+    );
     expect(engine.listPolicies).toHaveBeenCalledTimes(0);
     expect(engine.revokePolicy).toHaveBeenCalledWith("p1", undefined, "uuid-1");
   });
@@ -704,7 +712,11 @@ describe("DirectClient", () => {
       });
 
       expect(result.gated_after).toBe(true);
-      expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://key");
+      expect(engine.resolveSecretId).toHaveBeenCalledWith(
+        "secret://key",
+        undefined,
+        AuditEventType.POLICY_GRANT,
+      );
       expect(engine.setAgentPermissions).toHaveBeenCalledWith(
         "deploy-bot",
         "uuid-1",
@@ -1076,7 +1088,11 @@ describe("DirectClient", () => {
       const client = new DirectClient(engine as never);
 
       expect(await client.refreshOAuthToken("secret://gh")).toBe(9999);
-      expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://gh");
+      expect(engine.resolveSecretId).toHaveBeenCalledWith(
+        "secret://gh",
+        undefined,
+        AuditEventType.OAUTH_REFRESH,
+      );
       expect(engine.refreshOAuthToken).toHaveBeenCalledWith("uuid-1");
     });
 
@@ -1111,17 +1127,21 @@ describe("DirectClient", () => {
     });
 
     it("a background flow failure reaches options.onBackgroundFlowError through the lazily built manager", async () => {
-      // End-to-end through the real OAuthManager: a wrong-state callback (the
-      // CSRF guard) fails the background leg without any outbound network.
+      // End-to-end through the real OAuthManager: an error under the flow's
+      // state fails the background leg without any outbound network.
       // Without the option seam the manager's internal .catch swallows it and
       // the secret stays PENDING with no signal. An abort from close() is
       // deliberately NOT routed here (expected cancellation, filtered by the
       // manager) — only genuine failures reach the handler.
       const events: Array<{ secretId: string; err: unknown }> = [];
-      const engine = createMockEngine();
-      (engine as { createOAuthSecret?: unknown }).createOAuthSecret = vi
-        .fn()
-        .mockResolvedValue({ handle: "secret://gh", secretId: "uuid-gh", flowMark: "mark-1" });
+      const auditOAuthFlowFailure = vi.fn();
+      const engine = Object.assign(createMockEngine(), {
+        createOAuthSecret: vi
+          .fn()
+          .mockResolvedValue({ handle: "secret://gh", secretId: "uuid-gh", flowMark: "mark-1" }),
+        assertFlowPending: vi.fn(),
+        auditOAuthFlowFailure,
+      });
       const client = new DirectClient(engine as never, {
         onBackgroundFlowError: (secretId: string, err: unknown) => events.push({ secretId, err }),
       });
@@ -1144,14 +1164,20 @@ describe("DirectClient", () => {
         });
         expect(result.status).toBe("pending_authorization");
 
-        const redirectUri = new URL(result.auth_url as string).searchParams.get("redirect_uri");
-        const res = await fetch(`${redirectUri}?code=x&state=not-the-state`);
+        const params = new URL(result.auth_url as string).searchParams;
+        const res = await fetch(
+          `${params.get("redirect_uri")}?error=access_denied&state=${params.get("state")}`,
+        );
         expect(res.status).toBe(400);
 
         await vi.waitFor(() => expect(events).toHaveLength(1));
         expect(events[0]?.secretId).toBe("uuid-gh");
         expect(events[0]?.err).toBeInstanceOf(VaultError);
-        expect(events[0]?.err).toMatchObject({ code: ErrorCode.OAUTH_INVALID_STATE });
+        expect(events[0]?.err).toMatchObject({
+          code: ErrorCode.OAUTH_FLOW_FAILED,
+          message: "OAuth flow failed: the authorization server answered access_denied",
+        });
+        expect(auditOAuthFlowFailure.mock.calls).toEqual([["uuid-gh", "callback", events[0]?.err]]);
         expect(hits).toBe(0);
       } finally {
         client.close();
@@ -1449,7 +1475,11 @@ describe("DirectClient", () => {
       const status = await client.renewCertificate("secret://web");
 
       expect(status.renewal_status).toBe("ok");
-      expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://web");
+      expect(engine.resolveSecretId).toHaveBeenCalledWith(
+        "secret://web",
+        undefined,
+        AuditEventType.CERT_RENEW,
+      );
       expect(certManager.renewCertificate).toHaveBeenCalledWith("uuid-1");
     });
 
@@ -1477,7 +1507,11 @@ describe("DirectClient", () => {
         chain_pem: CHAIN_PEM,
       });
 
-      expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://web");
+      expect(engine.resolveSecretId).toHaveBeenCalledWith(
+        "secret://web",
+        undefined,
+        AuditEventType.CERT_ISSUE,
+      );
       expect(engine.updateCertificate).toHaveBeenCalledWith("uuid-1", LEAF_PEM, CHAIN_PEM, {
         renewed: false,
         handle: "secret://web",

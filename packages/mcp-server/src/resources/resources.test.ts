@@ -736,7 +736,8 @@ describe("MCP Resources", () => {
     // The audit resource enforced the permission dimension alone, so a
     // project- or name-scoped admin token read every secret's audit detail.
     it("audit resource passes the token's project/name scope to the engine", async () => {
-      const scoped = new ScopeGuard(makeScopedToken({ project: "prod", secrets: ["db-*"] }));
+      const token = makeScopedToken({ project: "prod", secrets: ["db-*"] });
+      const scoped = new ScopeGuard(token);
       const srv = track(nettedServer());
       registerAuditResource(srv, engine, scoped, new RateLimiter());
 
@@ -748,6 +749,8 @@ describe("MCP Resources", () => {
         {
           principal_type: "agent",
           principal_id: "scoped-agent",
+          token_id: "jti-scoped",
+          token_expires_at: token.exp * 1000,
           project: "prod",
           secrets: ["db-*"],
           interface: "mcp",
@@ -757,7 +760,8 @@ describe("MCP Resources", () => {
     });
 
     it("audit resource passes no scope for an unrestricted admin token", async () => {
-      const unrestricted = new ScopeGuard(makeScopedToken());
+      const token = makeScopedToken();
+      const unrestricted = new ScopeGuard(token);
       const srv = track(nettedServer());
       registerAuditResource(srv, engine, unrestricted, new RateLimiter());
 
@@ -766,6 +770,8 @@ describe("MCP Resources", () => {
       expect(engine.queryAudit).toHaveBeenCalledWith(expect.anything(), undefined, {
         principal_type: "agent",
         principal_id: "scoped-agent",
+        token_id: "jti-scoped",
+        token_expires_at: token.exp * 1000,
         interface: "mcp",
         admin_scope: true,
       });

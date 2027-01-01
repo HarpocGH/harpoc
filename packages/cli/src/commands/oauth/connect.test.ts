@@ -42,6 +42,7 @@ vi.mock("@harpoc/oauth-proxy", async (importOriginal) => {
 
 // ── Helpers ────────────────────────────────────────────────────────
 
+import { VaultError } from "@harpoc/shared";
 import { promptHidden } from "../../utils/prompt.js";
 import { loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { defaultOpenBrowser } from "@harpoc/oauth-proxy";
@@ -466,7 +467,65 @@ describe("oauth connect", () => {
     expect(managerCtorCalls[0]?.options).toMatchObject({
       callbackPort: 0,
       callbackTimeoutMs: 5000,
+      deviceTimeoutMs: 5000,
     });
+  });
+
+  it("--timeout hands the manager 1000 to 86400000 ms for a device flow, and a value beyond its bounds is refused before the vault loads", async () => {
+    const line = ["gh-token", "--provider", "github", "--client-id", "client-1", "--timeout"];
+
+    await run([...line, "1"]);
+    await run([...line, "86400"]);
+    vi.mocked(loadUnlockedEngine).mockClear();
+    await expect(run([...line, "0"])).rejects.toThrow("process.exit");
+    await expect(run([...line, "86401"])).rejects.toThrow("process.exit");
+
+    expect(managerCtorCalls.map(({ options }) => options.deviceTimeoutMs)).toEqual([
+      1000, 86_400_000,
+    ]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([
+    {
+      what: "a wait that timed out, by the bound or by the provider's word, is told with its length",
+      thrown: () => VaultError.oauthCallbackTimeout(),
+      line: "Error: [OAUTH_CALLBACK_TIMEOUT] Device authorization timed out after 42s - the secret remains pending; re-run 'oauth connect' to retry",
+    },
+    {
+      what: "any other end of a device flow is told as the manager ends it",
+      thrown: () => VaultError.oauthFlowFailed("User denied authorization"),
+      line: "Error: [OAUTH_FLOW_FAILED] OAuth flow failed: User denied authorization",
+    },
+  ])("--device: $what, the engine released", async ({ thrown, line }) => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      let end: (err: unknown) => void = () => {};
+      mockManager.startDeviceCode.mockResolvedValue({
+        handle: "secret://dev-token",
+        status: "pending_authorization",
+        auth_url: "https://github.com/login/device",
+        user_code: "ABCD-1234",
+        message: "visit and enter code",
+        completion: new Promise<void>((_, reject) => {
+          end = reject;
+        }),
+      });
+      const ended = expect(
+        run(["dev-token", "--provider", "github", "--client-id", "client-1", "--device"]),
+      ).rejects.toThrow("process.exit");
+      await vi.waitFor(() => expect(spies.stderr()).toContain("Waiting for authorization..."));
+
+      vi.advanceTimersByTime(42_000);
+      end(thrown());
+
+      await ended;
+      expect(spies.exitSpy).toHaveBeenCalledWith(1);
+      expect(spies.errorSpy.mock.calls.at(-1)).toEqual([line]);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects an invalid --callback-port", async () => {

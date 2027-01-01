@@ -578,6 +578,8 @@ describe("a request without a placeholder under its agent's pq=require", () => {
   const caller = (principal_id = AGENT, principal_type = "agent") => ({
     principal_type,
     principal_id,
+    token_id: "jti-1",
+    token_expires_at: 4_102_444_800_000,
     interface: "proxy",
     remote_address: "127.0.0.1",
   });

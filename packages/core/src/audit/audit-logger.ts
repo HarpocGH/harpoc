@@ -53,6 +53,8 @@ export class AuditLogger {
 
   log(options: AuditLogOptions): number {
     if (this.isSealed) throw VaultError.vaultLocked();
+    const use = options.eventType === AuditEventType.SECRET_USE ? options.use : undefined;
+    if (use?.ending !== undefined) throw use.ending;
     const {
       eventType,
       secretId,
@@ -108,7 +110,7 @@ export class AuditLogger {
       if (err instanceof VaultError) throw err;
       throw unwrittenRow();
     }
-    if (eventType === AuditEventType.SECRET_USE && options.use) options.use.recorded = true;
+    if (use !== undefined) use.recorded = true;
     return id;
   }
 }

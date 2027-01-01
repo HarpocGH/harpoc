@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
-import { AuditEventType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { DeviceCodeFlow } from "@harpoc/oauth-proxy";
 import { createEngine, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { registerOAuthConnectCommand } from "./connect.js";
@@ -63,6 +63,19 @@ function run(args: string[]): Promise<void> {
     (program) => registerOAuthConnectCommand(program.command("oauth").description("OAuth")),
     ["--vault-dir", tempDir, "oauth", "connect"],
   )(args);
+}
+
+/** What the trail holds of a flow's end once the command has exited, read by an engine of its own. */
+async function endingRows(name: string): Promise<unknown[]> {
+  const verify = await loadUnlockedEngine(tempDir);
+  try {
+    const secretId = await verify.resolveSecretId(`secret://${name}`);
+    return verify
+      .queryAudit({ secretId, eventType: AuditEventType.OAUTH_CALLBACK })
+      .map(({ success, detail }) => ({ success, detail }));
+  } finally {
+    await verify.destroy();
+  }
 }
 
 /** Every device poll's pause ended at once: a spy on `DeviceCodeFlow.prototype`'s private `sleep`. */
@@ -289,6 +302,16 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
       .map((call) => call.map(String).join(" "))
       .join("\n");
     expect(stderrText).toContain("OAUTH_CALLBACK_TIMEOUT");
+    expect(await endingRows("e2e-timeout")).toEqual([
+      {
+        success: false,
+        detail: {
+          status: "pending",
+          action: "callback",
+          error: ErrorCode.OAUTH_CALLBACK_TIMEOUT,
+        },
+      },
+    ]);
   });
 
   it("re-running connect after a failed flow resumes the PENDING secret", async () => {
@@ -388,6 +411,15 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
         .map((call) => call.map(String).join(" "))
         .join("\n");
       expect(stderrText).toContain("OAUTH_CALLBACK_TIMEOUT");
+      expect(stderrText).toMatch(
+        /Device authorization timed out after \d+s - the secret remains pending; re-run 'oauth connect' to retry/,
+      );
+      expect(await endingRows("e2e-device-timeout")).toEqual([
+        {
+          success: false,
+          detail: { status: "pending", action: "poll", error: ErrorCode.OAUTH_CALLBACK_TIMEOUT },
+        },
+      ]);
 
       // The background poll was cancelled: the endpoint hit count settles.
       // A request dispatched before the abort may still land, so wait for

@@ -156,6 +156,8 @@ describe("brokered requests — four of the five placements", () => {
       {
         principal_type: "agent",
         principal_id: "agent-a",
+        token_id: "jti-1",
+        token_expires_at: 4_102_444_800_000,
         interface: "proxy",
         remote_address: "127.0.0.1",
       },
@@ -285,6 +287,8 @@ describe("pass-through — no placeholder", () => {
         {
           principal_type: "agent",
           principal_id: "agent-a",
+          token_id: "jti-1",
+          token_expires_at: 4_102_444_800_000,
           interface: "proxy",
           remote_address: "127.0.0.1",
         },

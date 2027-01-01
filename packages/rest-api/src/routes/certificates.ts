@@ -98,14 +98,14 @@ export function createCertificateRoutes(): Hono<HarpocEnv> {
     const handle = buildHandle(c.req.param("handle"));
     c.get("limiter").checkSecret(handle);
     const secretId = await engine.resolveSecretId(handle, callerOf(c), AuditEventType.CERT_ISSUE);
-    await engine.updateCertificate(
+    const status = await engine.updateCertificate(
       secretId,
       parsed.data.certificate_pem,
       parsed.data.chain_pem,
       { renewed: false, handle },
       callerOf(c),
     );
-    return c.json({ data: engine.getCertificateStatus(secretId, callerOf(c), handle) });
+    return c.json({ data: status });
   });
 
   return router;

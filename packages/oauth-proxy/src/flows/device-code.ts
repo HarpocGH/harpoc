@@ -131,6 +131,8 @@ export class DeviceCodeFlow {
   /**
    * Poll the token endpoint until authorization is granted, denied, or expired.
    * Respects the polling interval and handles slow_down responses.
+   * `beforeRequest` is called in the turn of each poll; what it throws ends the
+   * polling as thrown, with nothing sent.
    */
   async pollForToken(
     deviceCode: string,
@@ -138,6 +140,7 @@ export class DeviceCodeFlow {
     config: OAuthProviderConfig,
     expiresIn: number,
     signal?: AbortSignal,
+    beforeRequest?: () => void,
   ): Promise<DeviceCodeTokenResult> {
     const validated = await validateUrl(config.token_endpoint);
 
@@ -164,6 +167,7 @@ export class DeviceCodeFlow {
         Accept: "application/json",
       };
       applyTokenEndpointAuth(config, params, headers);
+      beforeRequest?.();
 
       let answer: PinnedAnswer;
       try {

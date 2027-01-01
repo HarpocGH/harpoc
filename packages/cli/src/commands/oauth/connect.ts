@@ -8,6 +8,29 @@ import { buildOAuthProviderConfig, validateOAuthConnectFlags } from "../../utils
 import { parseIntOption } from "../../utils/options.js";
 import { MAX_PORT } from "../../utils/option-bounds.js";
 
+/**
+ * A device code can run out before `--timeout` under the same code, so the wait is told by its
+ * own length.
+ */
+async function waitForDevice(completion: Promise<void>): Promise<void> {
+  const began = performance.now();
+  // No timer of a device flow holds the process: it would end in the first pause between two
+  // polls, with exit code 0 and nothing connected.
+  const held = setInterval(() => undefined, 60_000);
+  try {
+    await completion;
+  } catch (err) {
+    if (!(err instanceof VaultError) || err.code !== ErrorCode.OAUTH_CALLBACK_TIMEOUT) throw err;
+    const seconds = Math.round((performance.now() - began) / 1000);
+    throw new VaultError(
+      ErrorCode.OAUTH_CALLBACK_TIMEOUT,
+      `Device authorization timed out after ${seconds}s - the secret remains pending; re-run 'oauth connect' to retry`,
+    );
+  } finally {
+    clearInterval(held);
+  }
+}
+
 export function registerOAuthConnectCommand(oauth: Command): void {
   oauth
     .command("connect <name>")
@@ -114,6 +137,7 @@ export function registerOAuthConnectCommand(oauth: Command): void {
             const manager = new OAuthManager(engine, {
               callbackPort,
               callbackTimeoutMs: timeoutSeconds * 1000,
+              deviceTimeoutMs: timeoutSeconds * 1000,
               openBrowser: async (url) => {
                 console.error(`Open this URL in your browser to authorize:\n\n  ${url}\n`);
                 console.error("Waiting for the authorization callback...");
@@ -147,29 +171,7 @@ export function registerOAuthConnectCommand(oauth: Command): void {
               console.error(`To authorize, visit: ${device.auth_url ?? ""}`);
               console.error(`and enter code: ${device.user_code ?? ""}`);
               console.error("Waiting for authorization...");
-              // --timeout bounds the device wait too, not only the auth-code
-              // callback — a scripted connect must be boundable instead of
-              // blocking until the provider's expires_in.
-              // On timeout the poll is cancelled; the secret stays PENDING
-              // and a re-run resumes it.
-              let deviceTimer: NodeJS.Timeout | undefined;
-              const timedOut = new Promise<never>((_, reject) => {
-                deviceTimer = setTimeout(() => {
-                  manager.cancelPendingFlows();
-                  reject(
-                    new VaultError(
-                      ErrorCode.OAUTH_CALLBACK_TIMEOUT,
-                      `Device authorization timed out after ${timeoutSeconds}s - the secret remains pending; re-run 'oauth connect' to retry`,
-                    ),
-                  );
-                }, timeoutSeconds * 1000);
-                if (deviceTimer.unref) deviceTimer.unref();
-              });
-              try {
-                await Promise.race([device.completion, timedOut]);
-              } finally {
-                if (deviceTimer) clearTimeout(deviceTimer);
-              }
+              await waitForDevice(device.completion);
               result = {
                 handle: device.handle,
                 status: "authorized",

@@ -1,7 +1,6 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
@@ -31,6 +30,7 @@ import { AcmeClient, AcmeProblemError } from "./acme-client.js";
 import { publicJwk } from "./jws.js";
 import { startAcmeDouble } from "../__fixtures__/acme-double.js";
 import type { AcmeDouble, AcmeDoubleOptions, AcmeUrlRole } from "../__fixtures__/acme-double.js";
+import { freePort } from "../__fixtures__/free-port.js";
 import {
   expectAbsent,
   expectVaultError,
@@ -64,15 +64,6 @@ vi.mock("@harpoc/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@harpoc/core")>();
   return { ...actual, vaultFetch: vi.fn(actual.vaultFetch) };
 });
-
-/** A loopback port the OS just handed out (bound on 0, read back, released). */
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
-  const { port } = probe.address() as { port: number };
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
-}
 
 const fx = (name: string): string =>
   readFileSync(join(import.meta.dirname, "..", "__fixtures__", "certs", name), "utf8");
@@ -374,6 +365,31 @@ describe("CertManager against a local ACME CA double", () => {
     await engine.setInjectionPolicy(issued.handle, {});
     await manager.renewCertificate(issued.secretId, { httpPort });
     expect(double.requests.length).toBeGreaterThan(issuance);
+  });
+
+  it("an issuance, a renewal and a re-key refused under the requirement leave one failed row each, which does not name it", async () => {
+    const issued = await manager.issueWithAcme("acme-live", issueOptions());
+    await engine.setInjectionPolicy(issued.handle, { pq_key_exchange: true });
+
+    for (const call of [
+      () => manager.issueWithAcme("second", { ...issueOptions(), pqKeyExchange: true }),
+      () => manager.renewCertificate(issued.secretId, { httpPort }),
+      () => manager.rekeyCertificate(issued.secretId, { email: "ops@example.com", httpPort }),
+    ]) {
+      await expectVaultError(call, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+    }
+
+    const error = ErrorCode.PQ_KEY_EXCHANGE_REQUIRED;
+    expect(
+      engine
+        .queryAudit({ success: false })
+        .reverse()
+        .map((row) => [row.event_type, row.secret_id, row.detail]),
+    ).toStrictEqual([
+      [AuditEventType.CERT_ISSUE, null, { name: "second", action: "acme_issue", error }],
+      [AuditEventType.CERT_RENEW, issued.secretId, { action: "acme_renew", error }],
+      [AuditEventType.CERT_RENEW, issued.secretId, { action: "acme_renew", rekey: true, error }],
+    ]);
   });
 
   it("a manager with a fetch of its embedder's refuses an issuance, a renewal and a re-key under the requirement, and never calls it", async () => {

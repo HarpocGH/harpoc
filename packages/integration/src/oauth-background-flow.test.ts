@@ -24,8 +24,8 @@ silenceAuditLines();
  * file can observe and cancel; the callback server and the token endpoint are
  * both real loopback servers, so the redirect and the code exchange are
  * observable from outside the vault. Case 5 revokes a secret while its browser
- * leg is pending and then drives the redirect: the late completion must not
- * revive it. Case 6 re-POSTs a PENDING name with a
+ * leg is pending and then drives the redirect: no exchange may carry the client
+ * secret, and the secret stays revoked. Case 6 re-POSTs a PENDING name with a
  * token holding no `rotate` on it: the REST interface answers what an ACTIVE
  * collision answers and the first flow stands.
  */
@@ -266,7 +266,7 @@ describe("REST background authorization-code flow", () => {
     expect(backgroundErrors).toEqual([]);
   });
 
-  it("5. a callback after the secret was revoked does not revive it: the completion refuses SECRET_REVOKED and the secret stays revoked", async () => {
+  it("5. a callback after the secret was revoked sends no exchange: the flow ends SECRET_REVOKED, reported once with one failed row, and the secret stays revoked", async () => {
     const res = await postAuthorize(REVOKED_NAME);
     expect(res.status).toBe(201);
     const started = (await res.json()) as { data: { handle: string; auth_url: string } };
@@ -292,7 +292,7 @@ describe("REST background authorization-code flow", () => {
     });
     expect((await vault.engine.getSecretInfo(handle)).status).toBe(SecretStatus.REVOKED);
     expect(vault.engine.getOAuthTokenStatus(secretId).has_access_token).toBe(false);
-    expect(mock.requests.length).toBe(exchangesBefore + 1);
+    expect(mock.requests.length).toBe(exchangesBefore);
     expect(backgroundErrors.find((e) => e.secretId === secretId)?.err).toMatchObject({
       code: ErrorCode.SECRET_REVOKED,
     });

@@ -29,6 +29,8 @@ const NON_ADMIN_TOKEN: VaultApiToken = {
 const ADMIN_CALLER = {
   principal_type: "agent",
   principal_id: "admin-agent",
+  token_id: ADMIN_TOKEN.jti,
+  token_expires_at: ADMIN_TOKEN.exp * 1000,
   interface: "rest",
   admin_scope: true,
 };

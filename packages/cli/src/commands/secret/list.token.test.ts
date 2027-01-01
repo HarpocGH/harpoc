@@ -63,6 +63,8 @@ describe("secret list — token path", () => {
     expect(mockEngine.listSecrets).toHaveBeenCalledWith("api", {
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       project: "api",
       interface: "cli",
     });
@@ -87,7 +89,14 @@ describe("secret list — token path", () => {
     );
     expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
       [
-        { principal_type: "agent", principal_id: "agent-1", project: "api", interface: "cli" },
+        {
+          principal_type: "agent",
+          principal_id: "agent-1",
+          token_id: "jti-1",
+          token_expires_at: 2_000_000_000_000,
+          project: "api",
+          interface: "cli",
+        },
         "secret list",
         "project",
       ],

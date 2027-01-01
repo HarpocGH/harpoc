@@ -31,6 +31,8 @@ const TOKEN: VaultApiToken = {
 const EXPECTED_CALLER = {
   principal_type: "agent",
   principal_id: "agent-1",
+  token_id: TOKEN.jti,
+  token_expires_at: TOKEN.exp * 1000,
   interface: "mcp",
 };
 

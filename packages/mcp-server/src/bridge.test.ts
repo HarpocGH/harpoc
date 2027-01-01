@@ -1202,6 +1202,8 @@ describe("the bridge against a REST app on a loopback port (round trip)", () => 
   const CALLER = {
     principal_type: "agent",
     principal_id: "bridge-agent",
+    token_id: AGENT.jti,
+    token_expires_at: AGENT.exp * 1000,
     interface: "rest",
     remote_address: "127.0.0.1",
   };
@@ -1382,7 +1384,7 @@ describe("the bridge against a REST app on a loopback port (round trip)", () => 
       expectAbsent(text(result), NO_USE_TOKEN);
       expect(text(result)).toBe("[ACCESS_DENIED] Access denied: Token lacks permission: use");
       expect(engine.auditScopeRefusal).toHaveBeenCalledWith(
-        CALLER,
+        { ...CALLER, token_id: LIST_ONLY.jti, token_expires_at: LIST_ONLY.exp * 1000 },
         "POST /api/v1/secrets/test-key/use",
         "permission",
       );

@@ -856,6 +856,13 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       arrange: () => () => engine.createOAuthSecret("row-oauth", providerConfig()),
     },
     {
+      method: "assertFlowPending of a refusal",
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.assertFlowPending(secretId, "");
+      },
+    },
+    {
       method: "completeOAuthFlow",
       tables: ["secrets", "oauth_tokens"],
       arrange: async () => {
@@ -875,12 +882,31 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       arrange: () => () => engine.getExpiringOAuthTokenStatuses(3600_000),
     },
     {
+      method: "assertCertificateImportable",
+      arrange: () => () => engine.assertCertificateImportable({ name: "row-cert" }),
+    },
+    {
+      method: "assertCertificateImportable of a refusal",
+      arrange: () => () => engine.assertCertificateImportable({ name: "no name" }),
+    },
+    {
       method: "importCertificate",
       tables: ["secrets", "certificates"],
       arrange: () => () =>
         engine.importCertificate("row-cert", cert("rsa-key.pem"), {
           certificatePem: cert("rsa-cert.pem"),
         }),
+    },
+    {
+      method: "assertCertificateUpdatable",
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.assertCertificateUpdatable(secretId, {});
+      },
+    },
+    {
+      method: "assertCertificateUpdatable of a refusal",
+      arrange: () => () => engine.assertCertificateUpdatable("no-secret", { rekey: true }),
     },
     {
       method: "updateCertificate",
@@ -1048,6 +1074,26 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
         }),
     },
     {
+      method: "auditOAuthFlowFailure",
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.auditOAuthFlowFailure(secretId, "exchange", new Error("exchange"));
+      },
+    },
+    {
+      method: "auditCertificateFailure of an issuance",
+      arrange: () => () =>
+        engine.auditCertificateFailure({ kind: "issue", name: "web" }, new Error("order")),
+    },
+    {
+      method: "auditCertificateFailure of a renewal",
+      arrange: async () => {
+        const secretId = await certificate();
+        return () =>
+          engine.auditCertificateFailure({ kind: "renew", secretId }, new Error("order"));
+      },
+    },
+    {
       method: "auditCertRenewFailure",
       arrange: async () => {
         const secretId = await certificate();
@@ -1201,6 +1247,16 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       arrange: () => () => engine.createOAuthSecret("row-oauth", providerConfig()),
     },
     {
+      method: "assertFlowPending",
+      text: "the OAuth flow check failed unexpectedly",
+      statement: "getSecret",
+      rows: 0,
+      arrange: async () => {
+        const { secretId, flowMark } = await oauthStart();
+        return () => engine.assertFlowPending(secretId, flowMark);
+      },
+    },
+    {
       method: "completeOAuthFlow",
       text: "the OAuth completion failed unexpectedly",
       statement: "getSecret",
@@ -1221,6 +1277,13 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       },
     },
     {
+      method: "assertCertificateImportable",
+      text: "the certificate issuance check failed unexpectedly",
+      statement: "getSecretsByNameHmac",
+      rows: 1,
+      arrange: () => () => engine.assertCertificateImportable({ name: "row-cert" }),
+    },
+    {
       method: "importCertificate",
       text: "the certificate import failed unexpectedly",
       statement: "getSecretsByNameHmac",
@@ -1229,6 +1292,16 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
         engine.importCertificate("row-cert", cert("rsa-key.pem"), {
           certificatePem: cert("rsa-cert.pem"),
         }),
+    },
+    {
+      method: "assertCertificateUpdatable",
+      text: "the certificate renewal check failed unexpectedly",
+      statement: "getCertificate",
+      rows: 1,
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.assertCertificateUpdatable(secretId, {});
+      },
     },
     {
       method: "updateCertificate",
@@ -1335,6 +1408,16 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       },
     },
     {
+      site: "assertCertificateUpdatable's gate",
+      text: "the certificate renewal check failed unexpectedly",
+      statement: "listPoliciesByPrincipal",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.assertCertificateUpdatable(secretId, {}, AGENT);
+      },
+    },
+    {
       site: "updateCertificate's gate",
       text: "the certificate update failed unexpectedly",
       statement: "listPoliciesByPrincipal",
@@ -1412,6 +1495,31 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       expect(nonReadAuditCount(engine) - before).toBe(rows);
     },
   );
+
+  it("assertCertificateUpdatable's own read of the stored key: a foreign error (its second getCertificate) answers INTERNAL_ERROR with the check's text and one failed cert.renew row", async () => {
+    const secretId = await certificate();
+    const real = liveStore().getCertificate.bind(liveStore());
+    vi.spyOn(liveStore(), "getCertificate")
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(() => {
+        throw new Error(MARKER);
+      });
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () => engine.assertCertificateUpdatable(secretId, {}),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe("the certificate renewal check failed unexpectedly");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    expect(nonReadAuditCount(engine) - before).toBe(1);
+    const failed = engine.queryAudit({ eventType: AuditEventType.CERT_RENEW, success: false });
+    expect(failed.map((row) => [row.secret_id, row.detail])).toStrictEqual([
+      [secretId, { action: "acme_renew", error: ErrorCode.INTERNAL_ERROR }],
+    ]);
+  });
 
   it("updateCertificate's own read of the stored key: a foreign error (its second getCertificate) answers INTERNAL_ERROR with the update's text, its rows as before", async () => {
     const secretId = await csrCertificate();

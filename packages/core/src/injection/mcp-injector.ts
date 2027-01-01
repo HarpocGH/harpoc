@@ -38,7 +38,7 @@ import { createPinnedLookup } from "./http-injector.js";
 import type { IsolationDimensions } from "./isolation.js";
 import { requireIsolation } from "./isolation.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "./mcp-registry.js";
-import { sanitizeWrapperFailureLine } from "./mcp-registry.js";
+import { OlderStateSignal, sanitizeWrapperFailureLine } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
 import type { NetworkIsolationMechanism } from "./network-isolation.js";
 import {
@@ -67,6 +67,16 @@ const MAX_STALE_CONNECTIONS = 2;
  * stands for a wrapper around them.
  */
 const MAX_CAUSES = 3;
+
+/**
+ * The target check's refusals that end the secret's connection. They rest on the stored target, its
+ * allowlist and what the command resolves to on the host, never on what the caller sent. A failed
+ * name lookup is left out: it says nothing of the connection.
+ */
+const OFF_ALLOWLIST: ReadonlySet<ErrorCode> = new Set([
+  ErrorCode.COMMAND_NOT_ALLOWED,
+  ErrorCode.URL_NOT_ALLOWED,
+]);
 
 type McpSdkClientModule = typeof import("@modelcontextprotocol/client");
 
@@ -164,6 +174,12 @@ export class McpInjector {
     private readonly registry: McpConnectionRegistry,
   ) {}
 
+  /**
+   * `current` is the engine's question to its store, asked where the use takes its seat
+   * (`McpConnectionRegistry.acquire`): with it a use that is the older side throws the registry's
+   * `OlderStateSignal`, without a row, and the engine judges it again. Without it a use counts as
+   * current.
+   */
   async executeWithSecret(
     action: McpAction,
     secretValue: Uint8Array,
@@ -172,6 +188,7 @@ export class McpInjector {
     secretId: string,
     attribution?: AuditAttribution,
     signal?: AbortSignal,
+    current?: () => boolean,
   ): Promise<McpResult> {
     const valueStr = textOf(secretValue);
     const server = outside(config.server_name, [valueStr]);
@@ -204,7 +221,15 @@ export class McpInjector {
       }
     } catch (err) {
       if (err instanceof VaultError) {
-        this.audit(action, secretId, config, { error: err.code }, false, attribution);
+        const ends = OFF_ALLOWLIST.has(err.code);
+        try {
+          this.audit(action, secretId, config, { error: err.code }, false, attribution);
+        } catch (unwritten) {
+          // Not `endRefused`: the engine's net writes the use's row only for an error left as it came.
+          if (ends) await this.registry.terminate(secretId, "use_denied", attribution);
+          throw unwritten;
+        }
+        if (ends) await this.endRefused(secretId, attribution);
       }
       throw err;
     }
@@ -252,23 +277,27 @@ export class McpInjector {
 
     const connect = async (): Promise<McpConnectionEntry> => {
       try {
-        return await this.registry.acquire(secretId, () =>
-          this.establish(
-            sdk,
-            secretId,
-            config,
-            launch,
-            valueStr,
-            policy,
-            {
-              credentialFingerprint,
-              configFingerprint,
-            },
-            attribution,
-            signal,
-          ),
+        return await this.registry.acquire(
+          secretId,
+          () =>
+            this.establish(
+              sdk,
+              secretId,
+              config,
+              launch,
+              valueStr,
+              policy,
+              {
+                credentialFingerprint,
+                configFingerprint,
+              },
+              attribution,
+              signal,
+            ),
+          current,
         );
       } catch (caught) {
+        if (caught instanceof OlderStateSignal) throw caught;
         const { failure: err, tls } =
           caught instanceof FailedConnect ? caught : { failure: caught, tls: undefined };
         // A refusal of the vault's own (SSRF, redirect policy, key exchange)
@@ -294,9 +323,7 @@ export class McpInjector {
         this.audit(action, secretId, config, { error: err.code }, false, attribution);
         throw err;
       }
-      if (this.registry.get(secretId) === entry) {
-        await this.registry.terminate(secretId, stale, attribution);
-      }
+      await this.registry.endEntry(entry, stale, attribution);
       entry = await connect();
       stale = staleness(entry);
     }
@@ -329,6 +356,19 @@ export class McpInjector {
       entry.tls,
     );
     return result;
+  }
+
+  /** The connection's end behind a refusal's row: a row of its own that cannot be written adds the use no second one. */
+  private async endRefused(
+    secretId: string,
+    attribution: AuditAttribution | undefined,
+  ): Promise<void> {
+    try {
+      await this.registry.terminate(secretId, "use_denied", attribution);
+    } catch (err) {
+      if (isRecordedRefusal(err)) throw err;
+      throw VaultError.internalError(vaultText`the use failed unexpectedly`);
+    }
   }
 
   /** Factory for a fresh downstream connection — the only injection moment. */

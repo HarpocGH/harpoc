@@ -1929,6 +1929,8 @@ describe("token-derived caller wiring (engine-level policy enforcement)", () => 
   const EXPECTED_CALLER = {
     principal_type: "tool",
     principal_id: "agent-7",
+    token_id: TOKEN.jti,
+    token_expires_at: TOKEN.exp * 1000,
     project: "api",
     interface: "mcp",
   };

@@ -327,19 +327,25 @@ describe("ScopeGuard", () => {
 
 describe("caller (engine-level policy enforcement)", () => {
   it("derives the caller from the token, carrying principal_type through and defaulting the interface to mcp (stdio)", () => {
-    const guard = new ScopeGuard(makeToken({ sub: "alice" }));
+    const token = makeToken({ sub: "alice" });
+    const guard = new ScopeGuard(token);
     expect(guard.caller).toEqual({
       principal_type: "agent",
       principal_id: "alice",
+      token_id: "jti-123",
+      token_expires_at: token.exp * 1000,
       interface: "mcp",
     });
   });
 
   it("carries the principal_type claim and project claim through", () => {
-    const guard = new ScopeGuard(makeToken({ sub: "ci", principal_type: "tool", project: "api" }));
+    const token = makeToken({ sub: "ci", principal_type: "tool", project: "api" });
+    const guard = new ScopeGuard(token);
     expect(guard.caller).toEqual({
       principal_type: "tool",
       principal_id: "ci",
+      token_id: "jti-123",
+      token_expires_at: token.exp * 1000,
       project: "api",
       interface: "mcp",
     });

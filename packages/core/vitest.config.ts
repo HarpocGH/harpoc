@@ -57,13 +57,16 @@ export default defineConfig({
           name: "core-wide",
           exclude: [...configDefaults.exclude, ...ARGON2_FILES],
           setupFiles: ["src/__fixtures__/wide-lane.ts"],
-          // At vitest's default, 23 workers on a 24-thread Windows host, the
-          // row "tags: followed into the fetched history" of
-          // git-injector.fetch.test.ts printed 29.8 s, hooks included, against
-          // its limit of 30 s. Vitest takes a number as it stands, so the
+          // On a 24-thread Windows host, in core's whole run alone, the row "a
+          // submodule whose pointer the fetched commits move is left to the
+          // caller" of git-injector.fetch.test.ts ran out of its 30 s at 12 and
+          // at 10 workers and printed, hooks included, 24.8 s at 8, 22.7 s at 7
+          // and 18.0 and 20.8 s at 6. At one width it has printed close to a
+          // third more in one run than in another, and 6 is the widest that
+          // leaves room for that. Vitest takes a number as it stands, so the
           // minimum keeps the CI runners, 3 and 4 processors, on the default
           // they have.
-          maxWorkers: Math.min(12, Math.max(availableParallelism() - 1, 1)),
+          maxWorkers: Math.min(6, Math.max(availableParallelism() - 1, 1)),
           sequence: { groupOrder: 0 },
         },
       },

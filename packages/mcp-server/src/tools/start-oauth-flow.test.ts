@@ -38,9 +38,13 @@ const EXPECTED_INPUT_PROPERTIES = [
   "token_endpoint_auth_method",
 ];
 
+const TOKEN_EXP = Math.floor(Date.now() / 1000) + 3600;
+
 const EXPECTED_CALLER = {
   principal_type: "agent",
   principal_id: "agent",
+  token_id: "jti-1",
+  token_expires_at: TOKEN_EXP * 1000,
   interface: "mcp",
 };
 
@@ -52,7 +56,7 @@ function token(scope: string[]): Record<string, unknown> {
     vault_id: "v",
     scope,
     iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 3600,
+    exp: TOKEN_EXP,
     jti: "jti-1",
     principal_type: "agent",
   };

@@ -39,6 +39,8 @@ describe("socketPeer / callerOf", () => {
       caller: {
         principal_type: "agent",
         principal_id: "test-agent",
+        token_id: TOKEN.jti,
+        token_expires_at: TOKEN.exp * 1000,
         interface: "rest",
       },
     });
@@ -62,6 +64,8 @@ describe("socketPeer / callerOf", () => {
         caller: {
           principal_type: "agent",
           principal_id: "test-agent",
+          token_id: TOKEN.jti,
+          token_expires_at: TOKEN.exp * 1000,
           interface: "rest",
           remote_address: "127.0.0.1",
         },
@@ -125,6 +129,8 @@ describe("socketPeer / callerOf", () => {
       caller: {
         principal_type: "agent",
         principal_id: "test-agent",
+        token_id: TOKEN.jti,
+        token_expires_at: TOKEN.exp * 1000,
         interface: "rest",
         remote_address: "127.0.0.1",
       },

@@ -874,6 +874,8 @@ describe("cert issue", () => {
     expect(issueOptions().caller).toEqual({
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       interface: "cli",
     });
   });
@@ -979,6 +981,8 @@ describe("cert renew", () => {
     expect(renewOptions().caller).toEqual({
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       interface: "cli",
     });
     expect(renewOptions().handle).toBe("secret://web");

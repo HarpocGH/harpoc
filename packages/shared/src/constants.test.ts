@@ -64,6 +64,7 @@ import {
   LOCKOUT_MAX_ATTEMPTS,
   MAX_SESSION_TTL_MS,
   MAX_UNCONSTRAINED_CA_DAYS,
+  OAUTH_FLOW_RECHECK_MS,
   PQ_TLS_GROUPS,
   PQ_TLS_MIN_VERSION,
   PROXY_CONNECT_HOLD_BYTES,
@@ -386,6 +387,16 @@ describe("egress proxy constants", () => {
 
   it("MAX_PROXY_INTERCEPT_TUNNELS is 256 per principal", () => {
     expect(MAX_PROXY_INTERCEPT_TUNNELS).toBe(256);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// OAuth flows
+// ---------------------------------------------------------------------------
+
+describe("OAuth flow constants", () => {
+  it("OAUTH_FLOW_RECHECK_MS is 5 seconds", () => {
+    expect(OAUTH_FLOW_RECHECK_MS).toBe(5_000);
   });
 });
 

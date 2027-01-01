@@ -13,12 +13,15 @@ const ENTRY = join(import.meta.dirname, "..", "dist", "index.js");
 const CERTS = join(import.meta.dirname, "__fixtures__", "certs");
 const CHILD_TIMEOUT_MS = 20_000;
 
-/** The engine is asked for the stored material of a renewal alone: both calls end at the directory. */
+/** The engine lets both calls pass and is asked for the stored material of a renewal alone: both end at the directory, and it takes their row. */
 const CHILD = [
   `import { CertManager } from ${JSON.stringify(pathToFileURL(ENTRY).href)};`,
   "const { ROW_DIRECTORY_URL: directoryUrl, ROW_CALL: call, ROW_STORED: stored } = process.env;",
   "const { account, pem } = JSON.parse(stored);",
-  "const engine = { getAcmeAccount: async () => account, getCertificatePem: () => pem };",
+  "const pass = async () => undefined;",
+  "const engine = { assertCertificateImportable: pass, assertCertificateUpdatable: pass,",
+  "  auditCertificateFailure: () => undefined,",
+  "  getAcmeAccount: async () => account, getCertificatePem: () => pem };",
   "const manager = new CertManager(engine, { directoryUrl });",
   "const outcome = call === 'issueWithAcme'",
   "  ? manager.issueWithAcme('row', { domains: ['row.example.com'], email: 'ops@example.com' })",

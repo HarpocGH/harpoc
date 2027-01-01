@@ -268,6 +268,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(caller).toEqual({
         principal_type: "agent",
         principal_id: "agent-a",
+        token_id: "jti-1",
+        token_expires_at: 4_102_444_800_000,
         interface: "proxy",
       });
       expect("tokenless" in (caller as object)).toBe(false);
@@ -358,6 +360,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(caller).toEqual({
         principal_type: "agent",
         principal_id: "agent-a",
+        token_id: "jti-1",
+        token_expires_at: 4_102_444_800_000,
         interface: "proxy",
       });
       expect("tokenless" in (caller as object)).toBe(false);

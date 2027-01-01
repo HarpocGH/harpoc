@@ -45,6 +45,8 @@ const MOCK_ISSUED_TOKEN: IssuedToken = {
 const ADMIN_CALLER = {
   principal_type: "agent",
   principal_id: "admin-agent",
+  token_id: ADMIN_TOKEN.jti,
+  token_expires_at: ADMIN_TOKEN.exp * 1000,
   interface: "rest",
   // callerFromToken marks every admin-scoped token. The mark
   // exempts user-type callers only — this agent-type caller stays gated.

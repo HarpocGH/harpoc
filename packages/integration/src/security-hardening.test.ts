@@ -975,11 +975,7 @@ describe("No-Logging Static Audit", () => {
     expect(offenders).toEqual([]);
   });
 
-  // Tripwire: `admin_scope` is a plain optional field any in-process
-  // embedder could set, and a caller carrying it is exempt from per-secret
-  // policy. The two writers are callerFromToken and tokenlessStdioCaller; a
-  // third anywhere in product source is a new exemption path.
-  it("admin_scope is written at exactly two sites in product source — both in shared/src/caller.ts", () => {
+  function callerFieldWrites(field: string): string[] {
     const packages = [
       "cert-manager",
       "cli",
@@ -992,7 +988,7 @@ describe("No-Logging Static Audit", () => {
       "shared",
       "web-ui",
     ];
-    const writePattern = /\badmin_scope\s*(?::|=(?!=))/;
+    const writePattern = new RegExp(String.raw`\b${field}\s*(?::|=(?!=))`);
     const writes: string[] = [];
     let scanned = 0;
     for (const pkg of packages) {
@@ -1009,12 +1005,32 @@ describe("No-Logging Static Audit", () => {
       }
     }
     expect(scanned).toBeGreaterThan(100);
+    return writes;
+  }
+
+  // Tripwire: `admin_scope` is a plain optional field any in-process
+  // embedder could set, and a caller carrying it is exempt from per-secret
+  // policy. The two writers are callerFromToken and tokenlessStdioCaller; a
+  // third anywhere in product source is a new exemption path.
+  it("admin_scope is written at exactly two sites in product source — both in shared/src/caller.ts", () => {
+    const writes = callerFieldWrites("admin_scope");
     expect(writes.map((w) => w.replace(/:\d+$/, ""))).toEqual([
       "shared/src/caller.ts",
       "shared/src/caller.ts",
     ]);
     expect(new Set(writes).size).toBe(2);
   });
+
+  // Tripwire: the two fields say which token a caller stands for and how long
+  // it holds. The one writer is callerFromToken, which reads them off a
+  // verified token; a second could name a token nobody presented.
+  it.each(["token_id", "token_expires_at"])(
+    "%s is written at exactly one site in product source — in shared/src/caller.ts",
+    (field) => {
+      const writes = callerFieldWrites(field);
+      expect(writes.map((w) => w.replace(/:\d+$/, ""))).toEqual(["shared/src/caller.ts"]);
+    },
+  );
 
   it("the loopback host set is declared once, in @harpoc/shared (tripwire)", () => {
     const packagesDir = join(REPO_ROOT, "packages");

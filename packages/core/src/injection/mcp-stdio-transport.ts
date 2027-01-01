@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/client";
 import { MAX_MCP_STDERR_BYTES, MAX_MCP_STDOUT_BUFFER_BYTES, VaultError } from "@harpoc/shared";
 import { CappedOutput } from "./capped-output.js";
+import { unrefChild } from "./spawn-captured.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 import { isJobWrapperFailure } from "./win32-job-wrapper.js";
 
@@ -142,6 +143,8 @@ export class StdioChildTransport implements Transport {
       // races the initialize write). The write failure itself is surfaced by
       // send()'s callback; exit forensics arrive via 'close'.
       child.stdin?.on("error", () => {});
+
+      child.once("exit", () => unrefChild(child));
 
       if (this.params.strictTreeExit === true && process.platform !== "win32") {
         child.on("exit", () => {

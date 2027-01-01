@@ -41,17 +41,18 @@ import {
   startProxyRecorder,
   TOKENLESS_WARNING,
 } from "@harpoc/test-utils";
-import type { ProxyRecorder } from "@harpoc/test-utils";
+import type { LoopbackListener, ProxyRecorder } from "@harpoc/test-utils";
 
 const CLI_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const MASTER_PASSWORD = "smoke-master-pw-1";
 const CLIENT_SECRET = "smoke-cc-s3cret-value";
+const DEVICE_USER_CODE = "SMOKE-1234";
 
 let vaultDir: string;
 let tokenServer: Server;
 let tokenServerUrl: string;
 let tokenHandler: (req: IncomingMessage, res: ServerResponse) => void;
-/** Every runCli child's output. The client-secret sweep reads it after the oauth connect cases — oauth/connect.ts is the one reader of HARPOC_OAUTH_CLIENT_SECRET — so later spawns are not swept. */
+/** Every runCli child's output. The client-secret sweep reads it behind the last oauth connect case — oauth/connect.ts is the one reader of HARPOC_OAUTH_CLIENT_SECRET — so a new such case goes ahead of it, and later spawns are not swept. */
 const capturedOutputs: string[] = [];
 
 interface CliResult {
@@ -312,12 +313,96 @@ describe("compiled binary smoke: oauth connect (client_credentials)", () => {
     expect(result.stdout).not.toContain("authorized");
     expect(result.stderr).toContain("OAUTH");
   }, 30_000);
+});
 
+describe("compiled binary smoke: oauth connect --device", () => {
+  let device: LoopbackListener;
+
+  beforeAll(async () => {
+    device = await listenOnLoopback(
+      createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            device_code: "smoke-device-code",
+            user_code: DEVICE_USER_CODE,
+            verification_uri: "https://example.com/device",
+            interval: 1,
+            expires_in: 600,
+          }),
+        );
+      }),
+    );
+  });
+
+  afterAll(() => device.close());
+
+  const connect = (name: string, timeout: string): Promise<CliResult> =>
+    runCli([
+      "oauth",
+      "connect",
+      name,
+      "--device",
+      "--provider",
+      "custom",
+      "--client-id",
+      "smoke-client",
+      "--token-endpoint",
+      tokenServerUrl,
+      "--device-endpoint",
+      `http://127.0.0.1:${String(device.port)}`,
+      "--timeout",
+      timeout,
+    ]);
+
+  it("the command waits over the pauses between its polls and connects once the user has granted", async () => {
+    let polls = 0;
+    tokenHandler = (_req, res) => {
+      polls += 1;
+      const granted = polls > 1;
+      res.writeHead(granted ? 200 : 400, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify(
+          granted
+            ? { access_token: "smoke-device-token", expires_in: 3600 }
+            : { error: "authorization_pending" },
+        ),
+      );
+    };
+
+    const result = await connect("smoke-device", "60");
+
+    expect(result.stderr).toContain("OK: OAuth secret connected: secret://smoke-device");
+    expect([result.code, polls]).toEqual([0, 2]);
+  }, 30_000);
+
+  it("the command lives to its --timeout: exit 1, its sentence, and behind the exit one failed row", async () => {
+    tokenHandler = (_req, res) => {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "authorization_pending" }));
+    };
+
+    const result = await connect("smoke-device-timeout", "2");
+
+    expect(result.stderr).toMatch(
+      /Error: \[OAUTH_CALLBACK_TIMEOUT\] Device authorization timed out after \d+s - the secret remains pending; re-run 'oauth connect' to retry/,
+    );
+    expect(result.code).toBe(1);
+    const trail = await runCli(["audit", "--event", "oauth.callback", "--failed", "--json"]);
+    const rows = JSON.parse(trail.stdout) as { detail: { action?: string } }[];
+    expect(rows.map(({ detail }) => detail).filter(({ action }) => action === "poll")).toEqual([
+      { status: "pending", action: "poll", error: "OAUTH_CALLBACK_TIMEOUT" },
+    ]);
+  }, 30_000);
+});
+
+describe("compiled binary smoke: what every oauth connect case printed", () => {
   it("the client secret never appears in any stdout/stderr", () => {
     for (const output of capturedOutputs) {
       expectAbsent(output, CLIENT_SECRET);
     }
-    expect(capturedOutputs.length).toBeGreaterThan(0);
+    const devices = capturedOutputs.filter((output) => output.includes(DEVICE_USER_CODE));
+    expect(devices).toHaveLength(2);
   });
 });
 

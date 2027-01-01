@@ -383,6 +383,7 @@ beforeEach(() => {
   mockEngine.verifyAuditChain.mockReturnValue({ ...CHAIN_REPORT, tail: CHAIN_TAIL });
   mockEngine.getOAuthTokenStatus.mockReturnValue(OAUTH_STATUS);
   mockEngine.refreshOAuthToken.mockResolvedValue(1_700_007_200_000);
+  mockEngine.updateCertificate.mockResolvedValue(CERT_STATUS);
   mockEngine.getCertificateStatus.mockReturnValue(CERT_STATUS);
   mockEngine.registerAgent.mockReturnValue(AGENT);
   mockEngine.getAgent.mockReturnValue(AGENT);

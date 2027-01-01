@@ -33,6 +33,8 @@ describe("callerFromToken", () => {
     expect(callerFromToken(baseToken())).toEqual({
       principal_type: "agent",
       principal_id: "alice",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
     });
     expect(callerFromToken(baseToken({ principal_type: "user" })).principal_type).toBe("user");
   });
@@ -72,6 +74,8 @@ describe("callerFromToken", () => {
     expect(callerFromToken(baseToken({ secrets: ["db-*"] }))).toEqual({
       principal_type: "agent",
       principal_id: "alice",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       secrets: ["db-*"],
     });
     expect(callerFromToken(baseToken({ secrets: ["*"] })).secrets).toEqual(["*"]);
@@ -80,6 +84,17 @@ describe("callerFromToken", () => {
   it("omits the secrets key entirely when the claim is absent or empty", () => {
     expect("secrets" in callerFromToken(baseToken())).toBe(false);
     expect("secrets" in callerFromToken(baseToken({ secrets: [] }))).toBe(false);
+  });
+
+  it("carries the token's id and its expiry, the claim's seconds as milliseconds", () => {
+    const caller = callerFromToken(baseToken({ jti: "jti-7", exp: 1_900_000_001 }), "rest");
+    expect(caller).toEqual({
+      principal_type: "agent",
+      principal_id: "alice",
+      token_id: "jti-7",
+      token_expires_at: 1_900_000_001_000,
+      interface: "rest",
+    });
   });
 });
 

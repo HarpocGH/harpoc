@@ -54,7 +54,7 @@ import { DatabaseInjector } from "./injection/database-injector.js";
 import type { DbCommandAdapter, DbEngineAdapter } from "./injection/db-adapters.js";
 import { readGitVersion } from "./injection/git-injector-version.js";
 import type { GitVersion } from "./injection/git-injector-version.js";
-import type { McpConnectionEntry, McpConnectionRegistry } from "./injection/mcp-registry.js";
+import type { McpConnectionEntry } from "./injection/mcp-registry.js";
 import { StdioChildTransport } from "./injection/mcp-stdio-transport.js";
 import { spawnCaptured } from "./injection/spawn-captured.js";
 import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
@@ -3317,25 +3317,28 @@ describe("the MCP context's sites", () => {
     );
   }
 
-  /** `then` runs between this call's connect and the registry's publish. */
+  /** `then` runs between a connect of this call and the registry's publish, on each of its first `times` connects. */
   function beforePublish(
-    then: (
-      entry: McpConnectionEntry,
-      secretId: string,
-      acquire: McpConnectionRegistry["acquire"],
-    ) => Promise<void>,
+    then: (entry: McpConnectionEntry, secretId: string) => Promise<void>,
+    times = 1,
   ): void {
     const registry = registryOf(engine);
     const acquire = registry.acquire.bind(registry);
-    spies.push(
-      vi.spyOn(registry, "acquire").mockImplementationOnce((secretId, factory) =>
-        acquire(secretId, async () => {
-          const entry = await factory();
-          await then(entry, secretId, acquire);
-          return entry;
-        }),
-      ),
-    );
+    const spy = vi.spyOn(registry, "acquire");
+    spies.push(spy);
+    for (let i = 0; i < times; i += 1) {
+      spy.mockImplementationOnce((secretId, factory, current) =>
+        acquire(
+          secretId,
+          async () => {
+            const entry = await factory();
+            await then(entry, secretId);
+            return entry;
+          },
+          current,
+        ),
+      );
+    }
   }
 
   async function listen(
@@ -3754,20 +3757,12 @@ describe("the MCP context's sites", () => {
     expect(err.details).toStrictEqual({ server: "[REDACTED]" });
   });
 
-  it("a connect superseded by another: the server outside text", async () => {
+  it("a connect ended under both judgements of the use: the server outside text", async () => {
     const handle = await mcpSecret(WORD_SUPERSEDED, stdioServer(WORD_SUPERSEDED));
-    beforePublish(async (entry, secretId, acquire) => {
-      void registryOf(engine).terminate(secretId, "test_superseded");
-      await acquire(secretId, () =>
-        Promise.resolve({
-          ...entry,
-          client: { close: () => Promise.resolve() } as McpConnectionEntry["client"],
-          stdioTransport: undefined,
-          dispose: undefined,
-          state: "connecting",
-        }),
-      );
-    });
+    const ended: Promise<void>[] = [];
+    beforePublish(async (_entry, secretId) => {
+      ended.push(registryOf(engine).terminate(secretId, "test_superseded"));
+    }, 2);
 
     const err = await expectVaultError(
       () => engine.useSecret(handle, mcpUse(WORD_SUPERSEDED) as UseSecretAction),
@@ -3778,6 +3773,14 @@ describe("the MCP context's sites", () => {
       "Failed to connect to MCP server '[REDACTED]': superseded while connecting",
     );
     expect(err.details).toStrictEqual({ server: "[REDACTED]" });
+    await Promise.all(ended);
+    expect(ended).toHaveLength(2);
+    expect(useOutcomes(engine)).toStrictEqual([
+      {
+        detail: { handle, context: "mcp", error: ErrorCode.MCP_CONNECT_FAILED },
+        success: false,
+      },
+    ]);
   });
 
   it.runIf(process.platform === "win32")(

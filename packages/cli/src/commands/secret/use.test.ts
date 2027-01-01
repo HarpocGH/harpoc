@@ -61,7 +61,13 @@ describe("secret use — token-scoped path", () => {
     expect(mockEngine.useSecret).toHaveBeenCalledWith(
       "secret://api-key",
       expect.objectContaining({ type: "http" }),
-      { principal_type: "agent", principal_id: "agent-1", interface: "cli" },
+      {
+        principal_type: "agent",
+        principal_id: "agent-1",
+        token_id: "jti-1",
+        token_expires_at: 2_000_000_000_000,
+        interface: "cli",
+      },
     );
   });
 
@@ -73,6 +79,8 @@ describe("secret use — token-scoped path", () => {
     expect(mockEngine.useSecret).toHaveBeenCalledWith("secret://api/api-key", expect.anything(), {
       principal_type: "tool",
       principal_id: "tool-7",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       project: "api",
       interface: "cli",
     });
@@ -161,7 +169,13 @@ describe("secret use — token denials refuse before the injection runs", () => 
     );
     expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
       [
-        { principal_type: "agent", principal_id: "agent-1", interface: "cli" },
+        {
+          principal_type: "agent",
+          principal_id: "agent-1",
+          token_id: "jti-1",
+          token_expires_at: 2_000_000_000_000,
+          interface: "cli",
+        },
         "secret use",
         "permission",
       ],
@@ -176,7 +190,14 @@ describe("secret use — token denials refuse before the injection runs", () => 
     );
     expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
       [
-        { principal_type: "agent", principal_id: "agent-1", project: "api", interface: "cli" },
+        {
+          principal_type: "agent",
+          principal_id: "agent-1",
+          token_id: "jti-1",
+          token_expires_at: 2_000_000_000_000,
+          project: "api",
+          interface: "cli",
+        },
         "secret use",
         "project",
       ],
@@ -194,6 +215,8 @@ describe("secret use — token denials refuse before the injection runs", () => 
         {
           principal_type: "agent",
           principal_id: "agent-1",
+          token_id: "jti-1",
+          token_expires_at: 2_000_000_000_000,
           secrets: ["db-*"],
           interface: "cli",
         },
@@ -1639,6 +1662,8 @@ describe("secret use — --action-file", () => {
     expect(mockEngine.useSecret).toHaveBeenCalledWith("secret://k", action, {
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       interface: "cli",
     });
     const out = spies.logSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("\n");

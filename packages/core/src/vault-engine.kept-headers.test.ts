@@ -7,6 +7,7 @@ import { AuditEventType, ErrorCode, proxySocketCaller, SecretStatus } from "@har
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyOutcome, ProxyTarget } from "./vault-engine.js";
+import { callerOf, elsewhere, heldAt } from "./__fixtures__/caller-ends.js";
 import { makeApiKey, registerAgents, secretUseRows, storeOf } from "./__fixtures__/engine-seams.js";
 import { proxyCaller } from "./__fixtures__/proxy-suite.js";
 import { internals } from "./__fixtures__/render-suite.js";
@@ -14,6 +15,9 @@ import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+vi.mock("./crypto/key-hierarchy.js", async (importOriginal) =>
+  (await import("./__fixtures__/name-index-stub.js")).nameIndexHeldStub(importOriginal),
 );
 
 const HANDLE = "secret://gh";
@@ -41,7 +45,6 @@ const STORE_FAULT = "SQLITE_IOERR: disk I/O error";
 type Headers = Readonly<Record<string, string>>;
 
 let tempDir: string;
-let dbPath: string;
 let engine: VaultEngine;
 let secretId: string;
 const opened: VaultEngine[] = [];
@@ -82,14 +85,6 @@ function keptReadRows() {
     .reverse();
 }
 
-/** A second engine on the vault's own database, unlocked as another process would be. */
-async function elsewhere(): Promise<VaultEngine> {
-  const other = new VaultEngine({ dbPath, sessionPath: join(tempDir, "other-session.json") });
-  opened.push(other);
-  await other.unlock("password");
-  return other;
-}
-
 /** `count` header names under `prefix`, numbered from `from` and padded to two digits, each holding `value`. */
 function numbered(prefix: string, count: number, value: string, from = 0): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -102,8 +97,10 @@ function numbered(prefix: string, count: number, value: string, from = 0): Recor
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-kept-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
-  dbPath = join(tempDir, "test.vault.db");
-  engine = new VaultEngine({ dbPath, sessionPath: join(tempDir, "session.json") });
+  engine = new VaultEngine({
+    dbPath: join(tempDir, "test.vault.db"),
+    sessionPath: join(tempDir, "session.json"),
+  });
   await engine.initVault("password");
   secretId = await makeApiKey(engine, "gh", "ghp-kept-credential-1");
   await engine.setInjectionPolicy(HANDLE, { ...BASE_POLICY, kept_response_headers: ENTRIES });
@@ -435,7 +432,7 @@ describe("keptResponseHeaders — one record a secret and principal", () => {
 
   /** `name` deleted and registered again with its `use` grant by a second engine, as `harpoc agent` does in a process of its own. */
   async function registeredAgain(name: string): Promise<void> {
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     other.deleteAgent(name);
     other.registerAgent({ name });
     other.grantPolicy(
@@ -477,6 +474,32 @@ describe("keptResponseHeaders — one record a secret and principal", () => {
 
     expect(await read()).toStrictEqual(EMPTY);
   });
+
+  it.each([
+    { wait: "its handle resolves", nth: 1 },
+    { wait: "its value is read", nth: 2 },
+  ])(
+    "a request under a token whose agent is deleted and registered again while $wait is refused: no lease, and nothing kept for the new one",
+    async ({ nth }) => {
+      const caller = callerOf(engine.createToken("alice", ["use"]), "proxy");
+
+      await expectVaultError(
+        () =>
+          heldAt(
+            nth,
+            () => answered(caller, { "x-ratelimit-reset": RESET }),
+            () => registeredAgain("alice"),
+          ),
+        ErrorCode.TOKEN_REVOKED,
+      );
+
+      expect(records().size).toBe(0);
+      expect(await read()).toStrictEqual(EMPTY);
+      expect(
+        secretUseRows(engine, secretId).map((row) => [row.success, row.detail?.["error"]]),
+      ).toStrictEqual([[false, ErrorCode.TOKEN_REVOKED]]);
+    },
+  );
 
   it("an agent deactivated and activated again keeps its record", async () => {
     await answered(ALICE, { "retry-after": "30" });
@@ -534,7 +557,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
       "x-ratelimit-long": TOO_LONG,
       "retry-after": "30",
     });
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.setInjectionPolicy(HANDLE, {
       ...BASE_POLICY,
       kept_response_headers: ["retry-after"],
@@ -550,7 +573,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("a name un-named there and named again before this engine's next read keeps its earlier value", async () => {
     await answered(ALICE, { "x-ratelimit-remaining": REMAINING });
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.setInjectionPolicy(HANDLE, {
       ...BASE_POLICY,
       kept_response_headers: ["retry-after"],
@@ -562,7 +585,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("a lease resolved before an un-naming there still writes the name it was resolved with", async () => {
     const lease = await engine.resolveForProxy(HANDLE, ALICE, TARGET);
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.setInjectionPolicy(HANDLE, {
       ...BASE_POLICY,
       kept_response_headers: ["retry-after"],
@@ -575,7 +598,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("a rotation there forgets the record at this engine's next read", async () => {
     await answered(ALICE, { "retry-after": "30" });
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.rotateSecret(HANDLE, new Uint8Array(Buffer.from("ghp-kept-credential-2")));
 
     expect(await read()).toStrictEqual({ headers: {}, omitted: [] });
@@ -583,7 +606,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("an answer after a rotation there holds only its own names: the write forgets the earlier value's record", async () => {
     await answered(ALICE, { "retry-after": "30" });
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.rotateSecret(HANDLE, new Uint8Array(Buffer.from("ghp-kept-credential-2")));
     await answered(ALICE, { "x-ratelimit-reset": RESET });
 
@@ -592,7 +615,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("a lease resolved before a rotation there and completed after a lease resolved after it forgets the later lease's record: the read serves nothing", async () => {
     const earlier = await engine.resolveForProxy(HANDLE, ALICE, TARGET);
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.rotateSecret(HANDLE, new Uint8Array(Buffer.from("ghp-kept-credential-2")));
     const later = await engine.resolveForProxy(HANDLE, ALICE, TARGET);
 
@@ -604,7 +627,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("a lease resolved before a rotation there and completed first is forgotten by the later lease's write", async () => {
     const earlier = await engine.resolveForProxy(HANDLE, ALICE, TARGET);
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.rotateSecret(HANDLE, new Uint8Array(Buffer.from("ghp-kept-credential-2")));
     const later = await engine.resolveForProxy(HANDLE, ALICE, TARGET);
 
@@ -616,7 +639,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("a revocation there refuses this engine's next read SECRET_REVOKED, with its failed secret.read row, and forgets the record", async () => {
     await answered(ALICE, { "retry-after": "30" });
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.revokeSecret(HANDLE);
     expect(records().size).toBe(1);
 
@@ -644,7 +667,7 @@ describe("keptResponseHeaders — judged against the store: a second engine on t
 
   it("the read asks nothing else: a proxy opt-in withdrawn there still serves the record", async () => {
     await answered(ALICE, { "retry-after": "30" });
-    const other = await elsewhere();
+    const other = await elsewhere(engine, opened);
     await other.setInjectionPolicy(HANDLE, {
       ...BASE_POLICY,
       proxy: false,

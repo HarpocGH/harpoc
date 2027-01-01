@@ -24,7 +24,7 @@ import {
 } from "@harpoc/shared";
 import type { CallerContext, ScopeRefusalReason } from "@harpoc/shared";
 import type { Agent } from "undici";
-import { createAdmission } from "./admission.js";
+import { TOKEN_ENDS, createAdmission } from "./admission.js";
 import type { Authenticated } from "./admission.js";
 import { assertClassicalAgents, assertClassicalPrimary, createLeafCache } from "./ca.js";
 import type { LeafCache, ProxyCaOptions, ProxyClassicalOptions } from "./ca.js";
@@ -108,10 +108,11 @@ export interface EgressProxyOptions {
    * peer lookup's fault after the first in `PROXY_PEER_LOOKUP_REPORT_MS`
    * (each still answered 503), a credential refused before its caller is
    * admitted — a malformed header, a token refused `INVALID_TOKEN`,
-   * `TOKEN_REVOKED` or `TOKEN_EXPIRED`, inside a tunnel too — after the
-   * first of its code in `PROXY_CREDENTIAL_REPORT_MS` (the missing
-   * credential's 407 is none), a CONNECT that ends unanswered while it is
-   * admitted — its client reset, half-closed before its tunnel opened or sent
+   * `TOKEN_REVOKED` or `TOKEN_EXPIRED`, inside a tunnel too —, or a token the
+   * engine finds ended behind its admission, after the first of its code in
+   * `PROXY_CREDENTIAL_REPORT_MS` (the missing credential's 407 is none), a
+   * CONNECT that ends unanswered while it is admitted — its client reset,
+   * half-closed before its tunnel opened or sent
    * the hold's mark (`holdConnect`), or the proxy closed; but a client that
    * left while a blind tunnel's floor was pending has that floor's refusal or
    * unresolved name reported —, and a blind tunnel whose admission fails its
@@ -198,9 +199,13 @@ const NOT_SERVED: Record<TrustedConsumer["by"], string> = {
   uid: "The trusted uid does not serve this secret",
 };
 
-/** Whether a refusal of `code` is the consumer's and charges its budget — a thrown refusal's and a refusing check's verdict alike: its status as the proxy answers it below 500, and no `INVALID_INPUT`. */
+/** Whether a refusal of `code` is the consumer's and charges its budget — a thrown refusal's and a refusing check's verdict alike: its status as the proxy answers it below 500, no `INVALID_INPUT`, and no token's end: an ended token must not spend what its principal's live token draws on. */
 function refusesConsumer(code: ErrorCode): boolean {
-  return statusOf(new VaultError(code, "")) < 500 && code !== ErrorCode.INVALID_INPUT;
+  return (
+    statusOf(new VaultError(code, "")) < 500 &&
+    code !== ErrorCode.INVALID_INPUT &&
+    !TOKEN_ENDS.has(code)
+  );
 }
 
 const TCP_LABEL = "Egress proxy";
@@ -448,7 +453,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   const requestReports = new WeakMap<ServerResponse, ProxyReported>();
   let closed = false;
   const admission = createAdmission({ engine, peerUid, trustedUids, report });
-  const { admit, tunnelled, bounded } = admission;
+  const { admit, tunnelled, ended, bounded } = admission;
   const { tunnelAdmitted } = createConnectPath({
     engine,
     admission,
@@ -688,6 +693,17 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       refused(reason);
       throw VaultError.accessDenied(NOT_SERVED[auth.trusted.by]);
     }
+  }
+
+  /** A refusal behind the admission of `req`: one of a token that ended since is the admission's own (`ended`), and ends its tunnel as the next request in it would. */
+  function refuseAdmitted(req: IncomingMessage, res: ServerResponse, err: VaultError): void {
+    const tunnel = tunnels.tunnelOf(req);
+    const refusal = ended(err, tunnel);
+    if (refusal === undefined) {
+      return refuse(res, { status: statusOf(err), error: err, ...retryAfter(err) });
+    }
+    if (tunnel !== undefined) tunnels.closing(res);
+    refuse(res, bounded(refusal));
   }
 
   /** The engine's answer, its refusal charged where it is the consumer's (`refusesConsumer`). */
@@ -955,8 +971,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       );
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
-      refuse(res, { status: statusOf(err), error: err, ...retryAfter(err) });
-      return;
+      return refuseAdmitted(req, res, err);
     }
 
     const witness = new TlsWitness();
@@ -1098,7 +1113,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       }
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
-      return refuse(res, { status: statusOf(err), error: err, ...retryAfter(err) });
+      return refuseAdmitted(req, res, err);
     }
     const body = JSON.stringify(answer);
     res.writeHead(200, {

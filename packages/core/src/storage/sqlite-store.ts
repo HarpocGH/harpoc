@@ -1082,9 +1082,11 @@ export class SqliteStore {
       .run(jti, expiresAt, Date.now());
   }
 
-  isTokenRevoked(jti: string): boolean {
-    const row = this.db.prepare("SELECT jti FROM revoked_tokens WHERE jti = ?").get(jti) as
-      { jti: string } | undefined;
+  /** Whether a revocation of the token stands at `now`: an entry past its own expiry counts as absent, as `pruneExpiredTokens` leaves it. */
+  isTokenRevoked(jti: string, now = Date.now()): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM revoked_tokens WHERE jti = ? AND expires_at >= ?")
+      .get(jti, now);
     return row !== undefined;
   }
 

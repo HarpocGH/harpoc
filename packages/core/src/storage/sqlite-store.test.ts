@@ -1219,6 +1219,19 @@ describe("revoked_tokens", () => {
     expect(store.isTokenRevoked("jti-active")).toBe(true);
   });
 
+  it("counts an entry past its own expiry as absent before any prune, one at it as standing", () => {
+    const expiresAt = Date.now() + 60_000;
+    store.insertRevokedToken("jti-ended", expiresAt);
+
+    expect(
+      [expiresAt - 1, expiresAt, expiresAt + 1].map((now) =>
+        store.isTokenRevoked("jti-ended", now),
+      ),
+    ).toEqual([true, true, false]);
+    store.insertRevokedToken("jti-past", Date.now() - 1);
+    expect(store.isTokenRevoked("jti-past")).toBe(false);
+  });
+
   it("the baseline creates the revoked_tokens table", () => {
     const row = store.db
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='revoked_tokens'")

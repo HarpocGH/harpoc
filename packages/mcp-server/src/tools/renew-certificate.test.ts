@@ -11,13 +11,15 @@ import { RateLimiter } from "../guards/rate-limiter.js";
 import { HANDLER_FAILED_TEXT } from "../handler-net.js";
 import { createMcpServer } from "../server.js";
 
+const TOKEN_EXP = Math.floor(Date.now() / 1000) + 3600;
+
 function token(scope: string[]): Record<string, unknown> {
   return {
     sub: "agent",
     vault_id: "v",
     scope,
     iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 3600,
+    exp: TOKEN_EXP,
     jti: "jti-1",
     principal_type: "agent",
   };
@@ -26,6 +28,8 @@ function token(scope: string[]): Record<string, unknown> {
 const EXPECTED_CALLER = {
   principal_type: "agent",
   principal_id: "agent",
+  token_id: "jti-1",
+  token_expires_at: TOKEN_EXP * 1000,
   interface: "mcp",
 };
 

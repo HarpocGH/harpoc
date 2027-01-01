@@ -65,6 +65,8 @@ describe("secret get — token path", () => {
     expect(mockEngine.getSecretInfo).toHaveBeenCalledWith("secret://api-key", {
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       interface: "cli",
     });
   });
@@ -74,6 +76,8 @@ describe("secret get — token path", () => {
     expect(mockEngine.getSecretValue).toHaveBeenCalledWith("secret://api-key", {
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       interface: "cli",
     });
   });

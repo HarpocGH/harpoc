@@ -7,6 +7,8 @@ import { oauthErrorWord } from "./oauth-codes.js";
 const DEFAULT_PORT = 19876;
 const DEFAULT_PATH = "/oauth/callback";
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const NOT_ACCEPTED_PAGE =
+  "<html><body><h1>Request Not Accepted</h1><p>An authorization still in progress is not affected and ends at its time limit at the latest. You can close this window.</p></body></html>";
 
 export interface CallbackResult {
   code: string;
@@ -111,6 +113,20 @@ export class CallbackServer {
     res: ServerResponse,
     expectedStateBuffer: Buffer,
   ): void {
+    try {
+      this.answerRequest(req, res, expectedStateBuffer);
+    } catch {
+      // Nothing above a request listener catches: a throw here ends the process.
+      if (res.headersSent) res.destroy();
+      else this.refuse(res);
+    }
+  }
+
+  private answerRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    expectedStateBuffer: Buffer,
+  ): void {
     // Constant base: only path + query matter, and boundPort may already be
     // nulled by the post-settle stop() when a second in-flight request lands.
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -121,10 +137,19 @@ export class CallbackServer {
       return;
     }
 
-    const code = url.searchParams.get("code");
+    // The state alone authenticates a redirect: nothing else of a request counts ahead of it.
     const state = url.searchParams.get("state");
-    const error = url.searchParams.get("error");
+    const stateBuffer = Buffer.from(state ?? "", "utf8");
+    if (
+      !state ||
+      stateBuffer.length !== expectedStateBuffer.length ||
+      !timingSafeEqual(stateBuffer, expectedStateBuffer)
+    ) {
+      this.refuse(res);
+      return;
+    }
 
+    const error = url.searchParams.get("error");
     if (error) {
       this.settle({
         err: VaultError.oauthFlowFailed(
@@ -139,27 +164,13 @@ export class CallbackServer {
       return;
     }
 
-    if (!code || !state) {
-      this.settle({ err: VaultError.oauthFlowFailed("Missing code or state in callback") });
+    const code = url.searchParams.get("code");
+    if (!code) {
+      this.settle({ err: VaultError.oauthFlowFailed("Missing code in callback") });
       this.respondAndStop(
         res,
         400,
         "<html><body><h1>Invalid Callback</h1><p>Missing parameters.</p></body></html>",
-      );
-      return;
-    }
-
-    // Timing-safe state comparison
-    const stateBuffer = Buffer.from(state, "utf8");
-    if (
-      stateBuffer.length !== expectedStateBuffer.length ||
-      !timingSafeEqual(stateBuffer, expectedStateBuffer)
-    ) {
-      this.settle({ err: VaultError.oauthInvalidState() });
-      this.respondAndStop(
-        res,
-        400,
-        "<html><body><h1>Invalid State</h1><p>CSRF protection triggered.</p></body></html>",
       );
       return;
     }
@@ -170,6 +181,12 @@ export class CallbackServer {
       200,
       "<html><body><h1>Authorization Successful</h1><p>You can close this window and return to the terminal.</p></body></html>",
     );
+  }
+
+  /** Anyone who reaches the port can send such a request, so it must not end the flow. */
+  private refuse(res: ServerResponse): void {
+    res.writeHead(400, { "Content-Type": "text/html" });
+    res.end(NOT_ACCEPTED_PAGE);
   }
 
   /** Answer the browser, then close the server once the response is flushed. */

@@ -431,7 +431,7 @@ describe("OAuthManager device-code background poll lifecycle", () => {
     );
   });
 
-  it("surfaces a background completion failure via onBackgroundFlowError (sealed engine)", async () => {
+  it("surfaces a flow that meets a sealed engine via onBackgroundFlowError", async () => {
     const handlers = pendingDeviceHandlers();
     const errors: { secretId: string; err: unknown }[] = [];
     const manager = new OAuthManager(engine, {
@@ -443,7 +443,7 @@ describe("OAuthManager device-code background poll lifecycle", () => {
     const result = await manager.startDeviceCode("dev-fail", makeDeviceCodeConfig());
     const secretId = await engine.resolveSecretId(result.handle);
 
-    await engine.lock(); // completeOAuthFlow will fail against a sealed engine
+    await engine.lock();
     handlers.release();
 
     await vi.waitFor(() => {
@@ -466,7 +466,7 @@ describe("OAuthManager device-code background poll lifecycle", () => {
     expect(info.status).toBe("active");
   });
 
-  it("completion rejects when background completion fails (sealed engine)", async () => {
+  it("completion rejects when the engine is sealed under the flow", async () => {
     const handlers = pendingDeviceHandlers();
     const manager = new OAuthManager(engine);
 

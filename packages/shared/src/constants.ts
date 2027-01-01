@@ -150,6 +150,10 @@ export const MAX_KEPT_RESPONSE_HEADER_VALUE_BYTES = 1024; // a longer value is l
 export const MAX_KEPT_RESPONSE_HEADER_BYTES = 8192; // a record's names and values together
 export const MAX_PROXY_PATH_PREFIX_CHARS = 32; // a policy's proxy_path_prefix
 
+// -- OAuth flows -------------------------------------------------------------
+
+export const OAUTH_FLOW_RECHECK_MS = 5_000; // a running flow's secret is asked at this interval whether it still holds the flow's start
+
 // -- Lockout -----------------------------------------------------------------
 
 export const LOCKOUT_MAX_ATTEMPTS = 5;

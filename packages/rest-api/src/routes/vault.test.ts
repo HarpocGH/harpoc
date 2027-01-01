@@ -27,6 +27,8 @@ const USE_TOKEN: VaultApiToken = {
 const ADMIN_CALLER = {
   principal_type: "agent",
   principal_id: "admin-agent",
+  token_id: ADMIN_TOKEN.jti,
+  token_expires_at: ADMIN_TOKEN.exp * 1000,
   interface: "rest",
   admin_scope: true,
 };
@@ -94,7 +96,13 @@ describe("POST /api/v1/vault/lock", () => {
     });
     expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(1);
     expect(engine.auditScopeRefusal).toHaveBeenCalledWith(
-      { principal_type: "agent", principal_id: "use-agent", interface: "rest" },
+      {
+        principal_type: "agent",
+        principal_id: "use-agent",
+        token_id: USE_TOKEN.jti,
+        token_expires_at: USE_TOKEN.exp * 1000,
+        interface: "rest",
+      },
       "POST /api/v1/vault/lock",
       "permission",
     );

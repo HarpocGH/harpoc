@@ -183,9 +183,7 @@ describe("MCP Streamable HTTP DNS-rebinding pinning", () => {
       ),
     ).rejects.toMatchObject({ code: ErrorCode.URL_NOT_ALLOWED });
 
-    // Control: with the endpoint allowlisted again the same session serves.
-    const after = await run(injector, config);
-    expect(JSON.stringify(after.content)).toContain("pinned-ok");
+    expect(registry.get("secret-http-1")).toBeUndefined();
   });
 });
 

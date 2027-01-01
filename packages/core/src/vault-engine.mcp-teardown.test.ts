@@ -1,9 +1,14 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Permission, PrincipalType, UseSecretAction } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, injectionPolicyInputSchema } from "@harpoc/shared";
+import {
+  AuditEventType,
+  ErrorCode,
+  SecretStatus,
+  injectionPolicyInputSchema,
+} from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
@@ -15,10 +20,17 @@ import {
   registryOf,
   seedLiveStdioEntry,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
-import { agent } from "./__fixtures__/render-suite.js";
+import { agent, deferred, quiet } from "./__fixtures__/render-suite.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
-import { fakeEntry, mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
+import {
+  TEST_SERVER,
+  fakeEntry,
+  mcpTestServer,
+  notingCalls,
+} from "./injection/__fixtures__/mcp-downstream.js";
 import type { McpConnectionEntry } from "./injection/mcp-registry.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -26,8 +38,9 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 );
 
 /**
- * A downstream MCP child ends when its credential stops being usable: a denied
- * use, a revoke, a lazy expiry or a refusal on an unusable secret.
+ * A downstream MCP connection ends when its credential stops being usable: a denied
+ * use, a revoke, a rotation, a lazy expiry, a target that left its allowlist or a
+ * refusal on an unusable secret.
  */
 
 const MCP_TEST_SERVER = mcpTestServer("mcp-teardown-downstream");
@@ -39,6 +52,7 @@ let engine: VaultEngine;
 let second: VaultEngine | undefined;
 
 const VALUE = Buffer.from("super-secret-value", "utf8");
+const NEWER = Buffer.from("rotated-secret-value", "utf8");
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-ve-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -59,8 +73,12 @@ afterEach(async () => {
   }
 });
 
-/** Configure `handle` as a downstream stdio MCP server and spawn it. */
-async function spawnDownstream(handle: string, serverName: string): Promise<void> {
+/** Configure `handle` as the downstream stdio MCP server `server`, its launch command allowed. */
+async function configureStdio(
+  handle: string,
+  serverName: string,
+  server = MCP_TEST_SERVER,
+): Promise<void> {
   await engine.setInjectionPolicy(
     handle,
     { url_allowlist: [], command_allowlist: [process.execPath], env_allowlist: [] },
@@ -71,10 +89,36 @@ async function spawnDownstream(handle: string, serverName: string): Promise<void
     transport: "stdio",
     protocol: "2025-11-25",
     command: process.execPath,
-    args: ["-e", MCP_TEST_SERVER],
+    args: ["-e", server],
     env_var: "DOWNSTREAM_TOKEN",
   });
+}
+
+/** Configure `handle` as a downstream stdio MCP server and spawn it. */
+async function spawnDownstream(handle: string, serverName: string): Promise<void> {
+  await configureStdio(handle, serverName);
   await engine.useSecret(handle, { type: "mcp", server: serverName, tool: "leak" });
+}
+
+/** A ready connection of the secret over `transportKind`, with nothing behind it. */
+async function connected(
+  id: string,
+  transportKind: McpConnectionEntry["transportKind"],
+  close: () => Promise<void> = () => Promise.resolve(),
+): Promise<McpConnectionEntry> {
+  const entry = { ...fakeEntry("docs", id, close), transportKind };
+  return registryOf(engine).acquire(id, () => Promise.resolve(entry));
+}
+
+/** Fails the insert of the next row of each of `eventTypes`. */
+function failNextRowOf(...eventTypes: AuditEventType[]): void {
+  const failing = new Set<string>(eventTypes);
+  const store = storeOf(engine);
+  const insert = store.insertAuditEvent.bind(store);
+  vi.spyOn(store, "insertAuditEvent").mockImplementation((...args) => {
+    if (failing.delete(args[0].event_type)) throw new Error("audit unavailable");
+    return insert(...args);
+  });
 }
 
 function terminateRows(): { secretId: string | null; reason: unknown }[] {
@@ -219,14 +263,6 @@ describe("a policy write that sets pq_key_exchange", () => {
   const HANDLE = "secret://mcp-pq";
   const PQ = { pq_key_exchange: true };
 
-  async function connected(
-    id: string,
-    transportKind: McpConnectionEntry["transportKind"],
-  ): Promise<McpConnectionEntry> {
-    const entry = { ...fakeEntry("docs", id, () => Promise.resolve()), transportKind };
-    return registryOf(engine).acquire(id, () => Promise.resolve(entry));
-  }
-
   it.each(["http", "stdio"] as const)(
     "over %s: the write that sets the field ends the connection; a later write that keeps it does not",
     async (transportKind) => {
@@ -258,6 +294,292 @@ describe("a policy write that sets pq_key_exchange", () => {
 
     expect(terminateRows()).toEqual([{ secretId: id, reason: "strict_tree_exit_enabled" }]);
   });
+});
+
+describe("a rotation ends the secret's kept connection", () => {
+  const HANDLE = "secret://mcp-rotate";
+  const rotate = (): Promise<void> => engine.rotateSecret(HANDLE, NEWER);
+
+  it.each(["http", "stdio"] as const)(
+    "over %s: at once and ahead of any use, behind the rotation's row and attributed to its caller",
+    async (transportKind) => {
+      const id = await makeProjectSecret(engine, VALUE, "mcp-rotate");
+      grant(id, "alice", ["rotate"]);
+      await connected(id, transportKind);
+
+      await engine.rotateSecret(HANDLE, NEWER, agent("alice"));
+
+      expect(registryOf(engine).get(id)).toBeUndefined();
+      const ended = terminatesFor(id);
+      expect(ended).toHaveLength(1);
+      expect(ended[0]?.detail).toMatchObject({
+        reason: "credential_rotated",
+        transport: transportKind,
+        interface: "rest",
+      });
+      expect(ended[0]?.principal_id).toBe("alice");
+      const [rotated] = engine.queryAudit({
+        eventType: AuditEventType.SECRET_ROTATE,
+        secretId: id,
+      });
+      expect(rotated?.id).toBeLessThan(ended[0]?.id as number);
+    },
+  );
+
+  it("the rotation is stored while the connection closes, and answers once it has closed", async () => {
+    const id = await makeProjectSecret(engine, VALUE, "mcp-rotate");
+    const closing = deferred<undefined>();
+    const closed = deferred<undefined>();
+    await connected(id, "stdio", () => {
+      closing.resolve(undefined);
+      return closed.promise;
+    });
+    let answered = false;
+
+    const rotating = rotate().then(() => {
+      answered = true;
+    });
+    await Promise.race([closing.promise, rotating]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(storeOf(engine).getSecret(id)?.version).toBe(2);
+    expect(answered).toBe(false);
+
+    closed.resolve(undefined);
+    await rotating;
+  });
+
+  it("control: another secret's connection stays, and a rotation beside none writes no mcp.terminate row", async () => {
+    const otherId = await makeProjectSecret(engine, VALUE, "mcp-kept");
+    await makeProjectSecret(engine, VALUE, "mcp-rotate");
+    const kept = await connected(otherId, "stdio");
+
+    await rotate();
+
+    expect(registryOf(engine).get(otherId)).toBe(kept);
+    expect(terminateRows()).toEqual([]);
+  });
+
+  describe("under a call that runs over it, a stdio child's", () => {
+    const CALL: UseSecretAction = { type: "mcp", server: "test-mcp", tool: "slow" };
+    const ROW = { context: "mcp", server: "test-mcp", tool: "slow", transport: "stdio" };
+    /** Answers the call it holds once its input has ended, and exits. */
+    const ANSWERS_LATE = `
+let held;
+rl.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "tools/call") held = m.id;
+});
+rl.on("close", () => send({ jsonrpc: "2.0", id: held, result: {
+  content: [{ type: "text", text: "late" }],
+}}));
+`;
+
+    /** The secret's use over a server that holds its answer, the child's pid once the call has reached it. */
+    async function running(
+      server: string,
+    ): Promise<{ id: string; pid: number; call: Promise<unknown> }> {
+      const id = await makeProjectSecret(engine, VALUE, "mcp-rotate");
+      const marker = join(tempDir, "called");
+      await configureStdio(HANDLE, "test-mcp", notingCalls(server, marker));
+      const call = quiet(engine.useSecret(HANDLE, CALL));
+      await Promise.race([
+        call,
+        vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 15_000 }),
+      ]);
+      return { id, pid: Number(readFileSync(marker, "utf8")), call };
+    }
+
+    it("the call is cut: MCP_CONNECT_FAILED with its own failed row, the child gone", async () => {
+      const { id, pid, call } = await running(TEST_SERVER);
+
+      await rotate();
+
+      expect(registryOf(engine).get(id) === undefined).toBe(true);
+      const err = await expectVaultError(() => call, ErrorCode.MCP_CONNECT_FAILED);
+      expect(err.message).toBe("Failed to connect to MCP server 'test-mcp': connection closed");
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false));
+      expect(terminateRows()).toEqual([{ secretId: id, reason: "credential_rotated" }]);
+      expect(failedUseRows(id).map((row) => row.detail)).toEqual([
+        { ...ROW, error: ErrorCode.MCP_CONNECT_FAILED },
+      ]);
+    });
+
+    it("a child that still answers inside its graceful close: the call is served, behind the mcp.terminate row", async () => {
+      const { id, call } = await running(TEST_SERVER + ANSWERS_LATE);
+
+      await rotate();
+
+      expect(registryOf(engine).get(id) === undefined).toBe(true);
+      await expect(call).resolves.toMatchObject({ content: [{ type: "text", text: "late" }] });
+      const uses = engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
+      expect(uses.map((row) => row.success)).toEqual([true]);
+      expect(terminatesFor(id)[0]?.id).toBeLessThan(uses[0]?.id as number);
+    });
+  });
+});
+
+describe("a rotation or a revoke whose mcp.terminate row cannot be written", () => {
+  const HANDLE = "secret://mcp-unwritten";
+
+  it.each([
+    {
+      order: "a rotation",
+      make: () => engine.rotateSecret(HANDLE, NEWER),
+      eventType: AuditEventType.SECRET_ROTATE,
+      stored: { version: 2, status: SecretStatus.ACTIVE },
+    },
+    {
+      order: "a revoke",
+      make: () => engine.revokeSecret(HANDLE),
+      eventType: AuditEventType.SECRET_REVOKE,
+      stored: { version: 1, status: SecretStatus.REVOKED },
+    },
+  ])(
+    "$order rejects, though it is stored with its one row; the connection is closed",
+    async ({ make, eventType, stored }) => {
+      const id = await makeProjectSecret(engine, VALUE, "mcp-unwritten");
+      const close = vi.fn(() => Promise.resolve());
+      await connected(id, "stdio", close);
+      failNextRowOf(AuditEventType.MCP_TERMINATE);
+
+      await expectUnwritten(make);
+
+      expect(storeOf(engine).getSecret(id)).toMatchObject(stored);
+      expect(engine.queryAudit({ eventType, secretId: id }).map((row) => row.success)).toEqual([
+        true,
+      ]);
+      expect(registryOf(engine).get(id)).toBeUndefined();
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("an mcp use whose target has left its allowlist ends the secret's connection", () => {
+  const HANDLE = "secret://mcp-target";
+  const MCP_USE: UseSecretAction = { type: "mcp", server: "test-mcp", tool: "leak" };
+
+  /** `HANDLE` configured over HTTP at `url`, and a ready connection of it. */
+  async function connectedTo(url: string, urlAllowlist: string[]): Promise<string> {
+    const id = await makeProjectSecret(engine, VALUE, "mcp-target");
+    await engine.setInjectionPolicy(HANDLE, { url_allowlist: urlAllowlist });
+    await engine.setMcpServerConfig(HANDLE, {
+      server_name: "test-mcp",
+      transport: "http",
+      protocol: "2025-11-25",
+      url,
+    });
+    await connected(id, "http");
+    return id;
+  }
+
+  it("a command off command_allowlist: the policy write leaves the child, the refused use ends it behind its failed row", async () => {
+    const id = await makeProjectSecret(engine, VALUE, "mcp-target");
+    grant(id, "alice", ["use"]);
+    await spawnDownstream(HANDLE, "test-mcp");
+    const pid = registryOf(engine).get(id)?.stdioTransport?.pid as number;
+
+    await engine.setInjectionPolicy(HANDLE, { command_allowlist: [] });
+    expect(isAlive(pid)).toBe(true);
+    expect(terminateRows()).toEqual([]);
+
+    await expectVaultError(
+      () => engine.useSecret(HANDLE, MCP_USE, agent("alice")),
+      ErrorCode.COMMAND_NOT_ALLOWED,
+    );
+
+    expect(registryOf(engine).get(id) === undefined).toBe(true);
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false));
+    const failed = failedUseRows(id);
+    expect(failed.map((row) => row.detail)).toEqual([
+      {
+        context: "mcp",
+        server: "test-mcp",
+        tool: "leak",
+        transport: "stdio",
+        error: ErrorCode.COMMAND_NOT_ALLOWED,
+        interface: "rest",
+      },
+    ]);
+    expect(terminateRows()).toEqual([{ secretId: id, reason: "use_denied" }]);
+    const [ended] = terminatesFor(id);
+    expect(ended?.principal_id).toBe("alice");
+    expect(failed[0]?.id).toBeLessThan(ended?.id as number);
+  });
+
+  it("a URL off url_allowlist: the connection over HTTP is ended alike", async () => {
+    const id = await connectedTo("http://127.0.0.1:1/mcp", []);
+
+    await expectVaultError(() => engine.useSecret(HANDLE, MCP_USE), ErrorCode.URL_NOT_ALLOWED);
+
+    expect(registryOf(engine).get(id)).toBeUndefined();
+    expect(failedUseRows(id)).toHaveLength(1);
+    expect(terminateRows()).toEqual([{ secretId: id, reason: "use_denied" }]);
+  });
+
+  it.each([
+    {
+      refusal: "another server's name in the action",
+      url: "http://127.0.0.1:1/mcp",
+      action: { ...MCP_USE, server: "other-mcp" },
+      code: ErrorCode.MCP_SERVER_MISMATCH,
+    },
+    {
+      refusal: "an allowlisted URL at a private address",
+      url: "https://10.0.0.1/mcp",
+      action: MCP_USE,
+      code: ErrorCode.SSRF_BLOCKED,
+    },
+  ])("control: $refusal ends nothing", async ({ url, action, code }) => {
+    const id = await connectedTo(url, [`${new URL(url).origin}/*`]);
+
+    await expectVaultError(() => engine.useSecret(HANDLE, action), code);
+
+    expect(registryOf(engine).get(id)).toBeDefined();
+    expect(terminateRows()).toEqual([]);
+  });
+
+  it("where the mcp.terminate row cannot be written: INTERNAL_ERROR, the refusal's row the use's one, the connection ended", async () => {
+    const id = await connectedTo("http://127.0.0.1:1/mcp", []);
+    failNextRowOf(AuditEventType.MCP_TERMINATE);
+
+    const err = await expectVaultError(
+      () => engine.useSecret(HANDLE, MCP_USE),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expect(err.message).toBe("the use failed unexpectedly");
+    expect(failedUseRows(id).map((row) => row.detail?.["error"])).toEqual([
+      ErrorCode.URL_NOT_ALLOWED,
+    ]);
+    expect(registryOf(engine).get(id)).toBeUndefined();
+  });
+
+  it.each([
+    { unwritten: "the refusal's row", rows: [AuditEventType.SECRET_USE], ended: ["use_denied"] },
+    {
+      unwritten: "the refusal's row and the mcp.terminate row",
+      rows: [AuditEventType.SECRET_USE, AuditEventType.MCP_TERMINATE],
+      ended: [],
+    },
+  ])(
+    "where $unwritten cannot be written: INTERNAL_ERROR with one failed row, the child gone as at a denied grant",
+    async ({ rows, ended }) => {
+      const id = await makeProjectSecret(engine, VALUE, "mcp-target");
+      await spawnDownstream(HANDLE, "test-mcp");
+      const pid = registryOf(engine).get(id)?.stdioTransport?.pid as number;
+      await engine.setInjectionPolicy(HANDLE, { command_allowlist: [] });
+      failNextRowOf(...rows);
+
+      await expectVaultError(() => engine.useSecret(HANDLE, MCP_USE), ErrorCode.INTERNAL_ERROR);
+
+      expect(registryOf(engine).get(id) === undefined).toBe(true);
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false));
+      expect(terminateRows().map((row) => row.reason)).toEqual(ended);
+      expect(failedUseRows(id).map((row) => row.detail)).toEqual([
+        { handle: HANDLE, context: "mcp", error: ErrorCode.INTERNAL_ERROR },
+      ]);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

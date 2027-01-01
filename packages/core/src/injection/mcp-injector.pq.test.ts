@@ -636,7 +636,7 @@ describe.each<McpProtocolRevision>(["2025-11-25", "2026-07-28"])("protocol %s", 
         arrived.resolve(undefined);
         return gate.promise;
       };
-      const first = quiet(expectVaultError(call, ErrorCode.MCP_PROTOCOL_ERROR));
+      const first = quiet(call());
       await arrived.promise;
       await fromAnotherEngine((second) => setField(server.url, true, second));
       const acquire = vi.spyOn(registryOf(engine), "acquire");
@@ -646,12 +646,10 @@ describe.each<McpProtocolRevision>(["2025-11-25", "2026-07-28"])("protocol %s", 
       gate.resolve(false);
 
       expect(await joined).toStrictEqual(served);
-      await first;
-      expect(rows().filter((row) => !row.success)).toStrictEqual([
-        { success: false, error: "MCP_PROTOCOL_ERROR", ...HYBRID },
-      ]);
-      expect(server.calls).toBe(1);
-      expect(terminated()).toEqual([{ reason: "pq_key_exchange_enabled" }]);
+      expect(await first).toStrictEqual(served);
+      expect(rows().map((row) => row.success)).toStrictEqual([true, true]);
+      expect(server.calls).toBe(2);
+      expect(terminated()).toEqual([]);
       expect(server.connections).toBe(2);
       expect(registryOf(engine).get(id)?.pqKeyExchange).toBe(true);
     });
@@ -675,15 +673,21 @@ describe.each<McpProtocolRevision>(["2025-11-25", "2026-07-28"])("protocol %s", 
       const acquire = registry.acquire.bind(registry);
       const connected = deferred<number>();
       const gate = deferred<undefined>();
-      const spy = vi.spyOn(registry, "acquire").mockImplementationOnce((secretId, factory) =>
-        acquire(secretId, async () => {
-          const entry = await factory();
-          connected.resolve(entry.stdioTransport?.pid as number);
-          await gate.promise;
-          return entry;
-        }),
-      );
-      const first = quiet(expectVaultError(call, ErrorCode.MCP_PROTOCOL_ERROR));
+      const spy = vi
+        .spyOn(registry, "acquire")
+        .mockImplementationOnce((secretId, factory, current) =>
+          acquire(
+            secretId,
+            async () => {
+              const entry = await factory();
+              connected.resolve(entry.stdioTransport?.pid as number);
+              await gate.promise;
+              return entry;
+            },
+            current,
+          ),
+        );
+      const first = quiet(call());
       const child = await connected.promise;
       await fromAnotherEngine(async (second) => {
         await setField(server.url, true, second);
@@ -695,19 +699,17 @@ describe.each<McpProtocolRevision>(["2025-11-25", "2026-07-28"])("protocol %s", 
       gate.resolve(undefined);
 
       expect(await joined).toStrictEqual(served);
-      await first;
-      const failed = secretUseRows(engine, id).filter((row) => !row.success);
-      expect(failed.map((row) => row.detail)).toMatchObject([
-        { transport: "stdio", error: "MCP_PROTOCOL_ERROR" },
-      ]);
+      expect(await first).toStrictEqual(served);
       expect(await untilGone(child)).toBe(true);
       expect(existsSync(childCalls)).toBe(false);
-      expect(server.calls).toBe(1);
-      expect(terminated()).toEqual([{ reason: "config_changed" }]);
+      expect(server.calls).toBe(2);
+      expect(terminated()).toEqual([]);
       expect(server.connections).toBe(1);
       expect(registry.get(id)).toMatchObject({ transportKind: "http", pqKeyExchange: true });
-      const over = secretUseRows(engine, id).filter((row) => row.detail?.["transport"] === "http");
-      expect(over.map((row) => row.detail)).toMatchObject([{ ...HYBRID, ...UNDER }]);
+      const uses = secretUseRows(engine, id);
+      expect(uses.map((row) => row.success)).toStrictEqual([true, true]);
+      const over = { transport: "http", ...HYBRID, ...UNDER };
+      expect(uses.map((row) => row.detail)).toMatchObject([over, over]);
     });
 
     it("a call that learns late that its connection was made before the field ends no successor", async () => {

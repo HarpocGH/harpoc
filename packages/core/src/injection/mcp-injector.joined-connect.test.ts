@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import {
   SECRET,
   STDIO_CONFIG,
   TEST_SERVER,
+  fakeEntry,
   mcpAction,
   monitorWrap,
   notingCalls,
@@ -180,6 +182,35 @@ describe("McpInjector — a call that joins a connect another call began", () =>
 });
 
 describe("McpInjector — a use that keeps meeting connections of another state", () => {
+  it("the ending of a connection of another state names it: a successor seated while another ending still holds that one is left alone, and serves", async () => {
+    await callUnder();
+    const older = registry.get("secret-1") as McpConnectionEntry;
+    const fingerprint = older.credentialFingerprint;
+    const close = vi.fn().mockResolvedValue(undefined);
+    const callTool = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "successor" }] });
+    const successor: McpConnectionEntry = {
+      ...fakeEntry("test-mcp", "secret-1", close),
+      client: { close, callTool } as never,
+      credentialFingerprint: createHash("sha256").update(NEWER_SECRET).digest("hex"),
+      configFingerprint: older.configFingerprint,
+    };
+    // Read right ahead of the ending, where another one and its successor land.
+    Object.defineProperty(older, "credentialFingerprint", {
+      get: () => {
+        void registry.terminate("secret-1", "config_changed");
+        void registry.acquire("secret-1", () => Promise.resolve(successor));
+        return fingerprint;
+      },
+    });
+
+    const result = await callUnder({ secret: NEWER_SECRET });
+
+    expect(result.content).toEqual([{ type: "text", text: "successor" }]);
+    expect(close).toHaveBeenCalledTimes(0);
+    expect(registry.get("secret-1")).toBe(successor);
+    expect(reasons()).toEqual(["config_changed"]);
+  });
+
   it.each([1, 2])("one that ends %i on its way is served by its own", async (ended) => {
     await callUnder({ secret: NEWER_SECRET });
     reseatWhileEnding(ended - 1);

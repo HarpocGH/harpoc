@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
@@ -78,6 +78,38 @@ describe("the use mark", () => {
       logger.log(withAttribution({ eventType: AuditEventType.SECRET_USE }, { use })),
     );
     expect(use.recorded).toBe(false);
+  });
+
+  describe("of a use that has been ended", () => {
+    const ending = VaultError.secretRevoked("secret://s1");
+    const use = { recorded: true, ending };
+
+    it("a secret.use row is answered with the ending itself, and nothing is written", () => {
+      let thrown: unknown;
+      try {
+        logger.log(withAttribution({ eventType: AuditEventType.SECRET_USE }, { use }));
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(Object.is(thrown, ending)).toBe(true);
+      expect(store.queryAuditLog()).toStrictEqual([]);
+    });
+
+    it("a row of another type is written", () => {
+      logger.log(withAttribution({ eventType: AuditEventType.MCP_TERMINATE }, { use }));
+
+      expect(store.queryAuditLog()).toHaveLength(1);
+    });
+
+    it("a sealed logger answers first", async () => {
+      logger.seal();
+
+      await expectVaultError(
+        () => logger.log(withAttribution({ eventType: AuditEventType.SECRET_USE }, { use })),
+        ErrorCode.VAULT_LOCKED,
+      );
+    });
   });
 
   it("the mark is not stored", () => {

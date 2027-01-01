@@ -89,8 +89,8 @@ const withProject = (): CallerContext => ({
 });
 
 const withAdminFlag = (): CallerContext => ({
-  ...tokenCaller(AGENT, ["admin"]),
   ...proxySocketCaller(AGENT, ["*"], "socket"),
+  admin_scope: true,
 });
 
 const ONE_CONDITION_FAILS: { label: string; caller: () => CallerContext }[] = [
@@ -123,6 +123,10 @@ const ONE_CONDITION_FAILS: { label: string; caller: () => CallerContext }[] = [
       ...proxySocketCaller(AGENT, [NAME], "socket"),
       trusted_by: "tcp" as unknown as ProxyTrustedBy,
     }),
+  },
+  {
+    label: "that carries a token id",
+    caller: () => ({ ...proxySocketCaller(AGENT, [NAME], "socket"), token_id: "jti-1" }),
   },
 ];
 
@@ -314,7 +318,6 @@ describe("resolveForProxy — a trusted socket's caller", () => {
 
   it("a trusted caller carrying a project, or the admin flag of a token caller, is refused INVALID_INPUT without a row", async () => {
     const adminFlagged = withAdminFlag();
-    expect("admin_scope" in adminFlagged).toBe(true);
     const decrypt = vi.spyOn(secretManagerOf(), "getSecretValue");
 
     for (const caller of [withProject(), adminFlagged]) {
@@ -532,7 +535,6 @@ describe("VaultEngine.assertProxyConsumer", () => {
 
   it("refuses a trusted caller carrying a project, or the admin flag of a token caller, INVALID_INPUT, writing no row", async () => {
     const adminFlagged = withAdminFlag();
-    expect("admin_scope" in adminFlagged).toBe(true);
 
     for (const caller of [withProject(), adminFlagged]) {
       const err = await expectVaultError(

@@ -68,6 +68,8 @@ const FORBIDDEN = "HTTP/1.1 403 Forbidden";
 const TOKEN_CALLER = {
   principal_type: "agent",
   principal_id: AGENT,
+  token_id: "jti-1",
+  token_expires_at: 4_102_444_800_000,
   interface: "proxy",
   remote_address: "127.0.0.1",
 };

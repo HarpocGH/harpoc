@@ -1,11 +1,11 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { CertManager } from "@harpoc/cert-manager";
+import { CertManager, generateCertKeyPair } from "@harpoc/cert-manager";
 import { createMcpServer } from "@harpoc/mcp-server";
 import { DirectClient, RestClient } from "@harpoc/sdk";
 import { AuditEventType, ErrorCode, SecretStatus, SecretType } from "@harpoc/shared";
-import type { CertificateStatus } from "@harpoc/shared";
+import type { CertificateStatus, Permission } from "@harpoc/shared";
 import {
   createTestVault,
   destroyTestVault,
@@ -13,6 +13,8 @@ import {
   registerAgents,
 } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import { startPlainServer } from "./helpers/plain-server.js";
+import type { PlainServer } from "./helpers/plain-server.js";
 import { startTestServer } from "./helpers/rest-helpers.js";
 import type { TestServer } from "./helpers/rest-helpers.js";
 import { callTool } from "./helpers/mcp-helpers.js";
@@ -453,4 +455,72 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
     }
     expect(names()).toEqual(before);
   });
+});
+
+// The CA is a server that records each request and answers none of them, so that what the route
+// asks of a CA is counted; an issuance counted whole is cert-manager's `cert-authority.test.ts`.
+describe("POST /certificates/:handle/renew and what it asks of the CA", () => {
+  const NAME = "ordered-rest";
+  let ca: PlainServer;
+  let served: TestServer;
+  let handle: string;
+
+  beforeAll(async () => {
+    ca = await startPlainServer((_url, res) => {
+      res.writeHead(404);
+      res.end();
+    });
+    const origin = `http://127.0.0.1:${String(ca.port)}`;
+    ({ handle } = await vault.engine.importCertificate(NAME, KEY_PEM, {
+      certificatePem: CERT_PEM,
+      csrPem: REQUEST_PEM,
+      acmeIssued: true,
+      acmeAccountJson: JSON.stringify({
+        privateKeyPem: generateCertKeyPair({ algorithm: "ec", namedCurve: "P-384" }).privateKeyPem,
+        accountUrl: `${origin}/acct/1`,
+      }),
+    }));
+    served = startTestServer(vault.engine, {
+      certManager: new CertManager(vault.engine, { directoryUrl: `${origin}/directory` }),
+    });
+  });
+
+  afterAll(async () => {
+    await served.close();
+    await ca.close();
+  });
+
+  it.each([
+    {
+      held: ["read"] as Permission[],
+      status: 403,
+      error: ErrorCode.ACCESS_DENIED,
+      requests: [] as string[],
+    },
+    {
+      held: ["read", "rotate"] as Permission[],
+      status: 502,
+      error: ErrorCode.CERT_ACME_FAILED,
+      requests: ["GET /directory"],
+    },
+  ])(
+    "a token of the scope rotate whose principal holds $held: $status $error, the CA asked $requests",
+    async ({ held, ...answered }) => {
+      const name = `renewer-${held.length}`;
+      await grantOn(vault.engine, handle, name, held);
+      const before = ca.requests.length;
+
+      const res = await fetch(`${served.baseUrl}/api/v1/certificates/${NAME}/renew`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${vault.engine.createToken(name, ["rotate"])}` },
+      });
+
+      const { error } = (await res.json()) as { error?: string };
+      expect({
+        status: res.status,
+        error,
+        requests: ca.requests.slice(before).map(({ method, url }) => `${method} ${url}`),
+      }).toStrictEqual(answered);
+    },
+  );
 });

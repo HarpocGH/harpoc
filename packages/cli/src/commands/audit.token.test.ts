@@ -31,6 +31,8 @@ const run = buildCli(registerAuditCommand);
 const CLI_CALLER = {
   principal_type: "agent",
   principal_id: "agent-1",
+  token_id: "jti-1",
+  token_expires_at: 2_000_000_000_000,
   interface: "cli",
   admin_scope: true,
 };

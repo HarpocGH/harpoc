@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
@@ -293,6 +293,19 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
     expect(terminates.some((e) => e.detail?.reason === "credential_rotated")).toBe(true);
   });
 
+  it("a rotation ends the kept child at once, with no further use of the secret", async () => {
+    await vault.engine.useSecret(handle, mcpAction("echo"));
+    const pid = vault.engine.queryAudit({ eventType: AuditEventType.MCP_SPAWN })[0]?.detail
+      ?.pid as number;
+    expect(pid).toBeGreaterThan(0);
+
+    await vault.engine.rotateSecret(handle, new Uint8Array(Buffer.from(ROTATED_SECRET)));
+
+    const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
+    expect(terminates.map((e) => e.detail?.reason)).toEqual(["credential_rotated"]);
+    await expect(untilGone(pid, 5_000)).resolves.toBe(true);
+  });
+
   // --- Output sanitization parity with the process context (I2b) -------------
 
   it("blocked: a naive credential echo through the downstream tool is redacted", async () => {
@@ -359,6 +372,16 @@ describe("MCP proxy context — Streamable HTTP transport (request-mediated)", (
   let httpServer: Server;
   let baseUrl: string;
   let receivedAuthHeaders: string[];
+  /** Resolves once a call of the tool `hold` has reached the server, which never answers it. */
+  let holding: Promise<void>;
+
+  const openConnections = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      httpServer.getConnections((err, count) => {
+        if (err) reject(err);
+        else resolve(count);
+      });
+    });
 
   beforeEach(async () => {
     receivedAuthHeaders = [];
@@ -372,6 +395,12 @@ describe("MCP proxy context — Streamable HTTP transport (request-mediated)", (
         content: [{ type: "text" as const, text: receivedAuthHeaders.at(-1) ?? "none" }],
       }),
     );
+    holding = new Promise((resolve) => {
+      downstream.registerTool("hold", { description: "Never answers" }, () => {
+        resolve();
+        return new Promise<never>(() => undefined);
+      });
+    });
     const transport = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
     });
@@ -430,6 +459,41 @@ describe("MCP proxy context — Streamable HTTP transport (request-mediated)", (
     expect(spawns).toHaveLength(1);
     expect(spawns[0]?.detail?.transport).toBe("http");
     expect(spawns[0]?.detail?.url).toBe(baseUrl);
+  });
+
+  it("a rotation ends the kept connection at once, with no further use of the secret", async () => {
+    await vault.engine.useSecret(handle, mcpAction("whoami"));
+    expect(await openConnections()).toBeGreaterThan(0);
+
+    await vault.engine.rotateSecret(handle, new Uint8Array(Buffer.from(ROTATED_SECRET)));
+
+    const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
+    expect(terminates.map((e) => e.detail?.reason)).toEqual(["credential_rotated"]);
+    await vi.waitFor(async () => expect(await openConnections()).toBe(0), 5_000);
+  });
+
+  it("a rotation cuts a call that runs over the connection: MCP_CONNECT_FAILED with its own failed row", async () => {
+    const call = vault.engine.useSecret(handle, mcpAction("hold"));
+    call.catch(() => undefined);
+    await Promise.race([holding, call]);
+
+    await vault.engine.rotateSecret(handle, new Uint8Array(Buffer.from(ROTATED_SECRET)));
+
+    expect(vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE })).toHaveLength(1);
+    await expect(call).rejects.toMatchObject({ code: ErrorCode.MCP_CONNECT_FAILED });
+    const failed = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE });
+    expect(failed.map((row) => ({ success: row.success, detail: row.detail }))).toEqual([
+      {
+        success: false,
+        detail: {
+          context: "mcp",
+          server: "integ-mcp",
+          tool: "hold",
+          transport: "http",
+          error: ErrorCode.MCP_CONNECT_FAILED,
+        },
+      },
+    ]);
   });
 
   it("URL allowlisting blocks a non-allowlisted downstream endpoint", async () => {

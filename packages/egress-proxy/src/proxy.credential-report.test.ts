@@ -527,3 +527,103 @@ describe("a refused credential's count: each of its code its minute marked silen
     );
   });
 });
+
+describe("a token the engine refuses behind its admission: reported as the door's refusals of its code are, in their minute and their count, with what its request gave", () => {
+  const ORIGIN = "https://127.0.0.1:9";
+  const GIVEN: ProxyReported = {
+    operation: `GET ${ORIGIN}`,
+    principal: "agent-a",
+    tokenless: false,
+    handle: "secret://gh-pat",
+  };
+  const PLACEHOLDER = "Authorization: Bearer harpoc:gh-pat";
+
+  /** A request admitted with `TOKENS.use`, `line` its request line and `extra` its field beside the token. */
+  const admitted = (line: string, extra = "x-none: a"): Promise<string> =>
+    rawProxyExchange(
+      port,
+      `${line} HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Authorization: Bearer ${TOKENS.use}\r\n${extra}\r\nConnection: close\r\n\r\n`,
+    );
+  const brokered = (): Promise<string> => admitted("GET /127.0.0.1:9/x", PLACEHOLDER);
+
+  /** The engine refuses every call it judges from now on with `refusal`'s error. */
+  function endEveryToken(refusal: () => VaultError): void {
+    double.resolveForProxy.mockImplementation(() => Promise.reject(refusal()));
+    double.checkForProxy.mockImplementation(() => Promise.reject(refusal()));
+  }
+
+  it.each([
+    [ErrorCode.TOKEN_REVOKED, 401, () => VaultError.tokenRevoked()],
+    [ErrorCode.TOKEN_EXPIRED, 407, () => VaultError.tokenExpired()],
+  ] as const)(
+    "a brokered request refused %s (%i) out of resolveForProxy at 0 ms and at 59 999 ms is reported once, a third at exactly PROXY_CREDENTIAL_REPORT_MS again with the count beside its fields, under a faked clock; each answer the first's byte for byte",
+    async (code, status, refusal) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await startProxy();
+      endEveryToken(refusal);
+
+      const answers = [await brokered()];
+      vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1);
+      answers.push(await brokered());
+      expect(reports).toEqual([[code, status, GIVEN]]);
+      vi.advanceTimersByTime(1);
+      answers.push(await brokered());
+
+      expect(reports).toEqual([
+        [code, status, GIVEN],
+        [code, status, { ...GIVEN, unreported: 1 }],
+      ]);
+      expect(answers.map(undated)).toEqual(answers.map(() => undated(answers[0] as string)));
+    },
+  );
+
+  it.each<[string, ProxyReported]>([
+    ["the door", {}],
+    ["a brokered request", GIVEN],
+    ["a check", { operation: "proxy check", principal: "agent-a", tokenless: false }],
+    ["a tunnel", GIVEN],
+  ])(
+    "a revoked token at the door and one the engine refuses in a brokered request, in a check and inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 3, its answer its venue's first byte for byte",
+    async (next, given) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await startProxy();
+      const tunnels: TLSSocket[] = [];
+      for (let i = 0; i < 2; i++) {
+        const opened = await openTunnel({
+          port,
+          authority: "127.0.0.1:9",
+          fields: [`Proxy-Authorization: Bearer ${TOKENS.use}`],
+          ca: CA.rootPem,
+        });
+        expect(opened.established).toBe(ESTABLISHED);
+        tunnels.push(opened.socket as TLSSocket);
+      }
+      clients.push(...tunnels);
+      endEveryToken(() => VaultError.tokenRevoked());
+      const check = `GET /.harpoc/check?secret=${encodeURIComponent("secret://gh-pat")}&url=${encodeURIComponent(`${ORIGIN}/x`)}`;
+
+      const [first, again] = await acrossTheMinute(
+        {
+          "the door": { refuse: () => refused(`Bearer ${TOKENS.revoked}`), compared: undated },
+          "a brokered request": { refuse: brokered, compared: undated },
+          "a check": { refuse: () => admitted(check), compared: undated },
+          "a tunnel": {
+            refuse: () =>
+              exchangeInTunnel(
+                tunnels.shift() as TLSSocket,
+                `GET /x HTTP/1.1\r\nHost: 127.0.0.1:9\r\n${PLACEHOLDER}\r\n\r\n`,
+              ),
+            compared: undated,
+          },
+        },
+        next,
+      );
+
+      expect(reports).toEqual([
+        REVOKED_REPORT,
+        [ErrorCode.TOKEN_REVOKED, 401, { ...given, unreported: 3 }],
+      ]);
+      expect(again).toBe(first);
+    },
+  );
+});

@@ -53,6 +53,8 @@ const MOCK_TOKEN: VaultApiToken = {
 const EXPECTED_CALLER = {
   principal_type: "agent",
   principal_id: "test-agent",
+  token_id: MOCK_TOKEN.jti,
+  token_expires_at: MOCK_TOKEN.exp * 1000,
   interface: "rest",
 };
 
@@ -97,7 +99,7 @@ function createMockEngine() {
     auditScopeRefusal: vi.fn(),
     resolveSecretId: vi.fn().mockResolvedValue("secret-uuid-1"),
     getCertificateStatus: vi.fn().mockReturnValue(CERT_STATUS),
-    updateCertificate: vi.fn().mockResolvedValue(undefined),
+    updateCertificate: vi.fn().mockResolvedValue(CERT_STATUS),
     // Only reached when `createApp` builds its own default `CertManager`: a
     // real one calls this first, before any PEM parsing that would otherwise
     // hide whether the engine was ever reached.
@@ -515,14 +517,7 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
       { renewed: false, handle: "secret://my-cert" },
       EXPECTED_CALLER,
     );
-    expect(engine.getCertificateStatus).toHaveBeenCalledWith(
-      "secret-uuid-1",
-      EXPECTED_CALLER,
-      "secret://my-cert",
-    );
-    expect(engine.updateCertificate.mock.invocationCallOrder[0]).toBeLessThan(
-      engine.getCertificateStatus.mock.invocationCallOrder[0] as number,
-    );
+    expect(engine.getCertificateStatus).toHaveBeenCalledTimes(0);
   });
 
   it("takes a certificate_pem of 262144 bytes, and refuses one of a byte more SCHEMA_VALIDATION_ERROR in words that name the limit alone (engine untouched)", async () => {
@@ -680,6 +675,53 @@ describe("POST /api/v1/certificates/:handle/attach against a real engine", () =>
   it("the engine derives on the stand-in", () => {
     expect(stubbedDerivations()).toBeGreaterThan(0);
   });
+
+  it.each([
+    { held: ["rotate"] as const },
+    { held: ["rotate", "list"] as const },
+    { held: ["rotate", "read"] as const },
+  ])(
+    "answers 200 with the status it stored to a holder of $held, with the write's row and none of a status read",
+    async ({ held }) => {
+      const { secretId } = await vault.importCertificate("web", coreCert("rsa-key.pem"), {
+        csrPem: coreCert("rsa-request.pem"),
+        subject: "CN=pending.example.com",
+      });
+      vault.registerAgent({ name: "rotator" });
+      vault.grantPolicy(
+        {
+          secretId,
+          principalType: "agent",
+          principalId: "rotator",
+          permissions: [...held],
+        },
+        "test-admin",
+      );
+      const token = vault.createToken("rotator", ["rotate"]);
+      const served = createApp(vault, { oauthManager: {} as never, certManager: {} as never });
+
+      const res = await served.request("/api/v1/certificates/web/attach", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          host: "localhost",
+        },
+        body: JSON.stringify({ certificate_pem: coreCert("rsa-cert.pem") }),
+      });
+
+      expect(res.status).toBe(200);
+      const answered = ((await res.json()) as DataBody).data;
+      expect(
+        vault
+          .queryAudit({ secretId })
+          .filter((row) => row.principal_id === "rotator")
+          .map((row) => [row.event_type, row.success]),
+      ).toEqual([[AuditEventType.CERT_ISSUE, true]]);
+      expect(answered).toEqual(vault.getCertificateStatus(secretId));
+      expect((answered as CertificateStatus).subject).toBe("CN=fixture.example.com");
+    },
+  );
 
   it("answers 400 INVALID_INPUT for the Harpoc CA's secret to a holder of rotate and read, its stored chain as before", async () => {
     const hosts = ["127.0.0.1"];

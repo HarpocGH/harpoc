@@ -362,6 +362,8 @@ describe("governance requires an unscoped token", () => {
         {
           principal_type: "agent",
           principal_id: "test-agent",
+          token_id: MOCK_TOKEN.jti,
+          token_expires_at: MOCK_TOKEN.exp * 1000,
           project: "acme",
           interface: "rest",
           admin_scope: true,
@@ -400,6 +402,8 @@ describe("governance refuses a secrets-claimed admin token", () => {
         {
           principal_type: "agent",
           principal_id: "test-agent",
+          token_id: MOCK_TOKEN.jti,
+          token_expires_at: MOCK_TOKEN.exp * 1000,
           secrets,
           interface: "rest",
           admin_scope: true,

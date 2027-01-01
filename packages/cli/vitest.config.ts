@@ -19,6 +19,7 @@ const ARGON2_FILES = [
   "src/commands/policy/grant.test.ts",
   "src/commands/secret/connection.test.ts",
   "src/commands/secret/secret-import.e2e.test.ts",
+  "src/commands/secret/set-rotate.ended-token.test.ts",
   "src/commands/secret/set.pending.test.ts",
   "src/commands/unlock.no-keystore.test.ts",
   "src/commands/vault-commands.test.ts",

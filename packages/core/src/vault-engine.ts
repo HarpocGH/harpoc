@@ -172,6 +172,7 @@ import {
   callerInterfaceDetail,
   errorCodeOf,
   withAttribution,
+  withoutUse,
 } from "./audit/attribution.js";
 import { AuditLogger } from "./audit/audit-logger.js";
 import { AuditQuery } from "./audit/audit-query.js";
@@ -230,7 +231,7 @@ import type { ImapExecution, ImapOAuth } from "./injection/imap-injector.js";
 import { buildImapAuditDetails, ImapInjector } from "./injection/imap-injector.js";
 import type { DaemonPaths } from "./injection/local-path.js";
 import { McpInjector } from "./injection/mcp-injector.js";
-import { McpConnectionRegistry } from "./injection/mcp-registry.js";
+import { McpConnectionRegistry, OlderStateSignal } from "./injection/mcp-registry.js";
 import { outside } from "./injection/output-sanitizer.js";
 import type { PinnedAnswer } from "./injection/pinned-post.js";
 import { answerObject, answerSeconds, pinnedPost } from "./injection/pinned-post.js";
@@ -317,7 +318,13 @@ import {
   isTimeFilter,
   windowsDropsNameEnd,
 } from "./storage/sqlite-store.js";
-import type { AgentRow, CertificateRow, OAuthTokenRow } from "./storage/sqlite-store.js";
+import type {
+  AgentRow,
+  CertificateRow,
+  InjectionPolicyRow,
+  McpServerRow,
+  OAuthTokenRow,
+} from "./storage/sqlite-store.js";
 import { takeVaultCopy } from "./storage/vault-copy.js";
 
 export interface VaultEngineOptions {
@@ -1061,9 +1068,13 @@ class OpenSet<T extends object> extends Set<T> {
     return super.add(entry);
   }
 
-  /** Drop every current entry's registration time: a use a wipe sealed, still awaiting its call, is no use in flight. */
+  /** Drop an entry's registration time: a use that has been ended, still awaiting its call, is no use in flight. */
+  forgetRegistration(entry: T): void {
+    this.registeredAt.delete(entry);
+  }
+
   forgetRegistrations(): void {
-    for (const entry of this) this.registeredAt.delete(entry);
+    for (const entry of this) this.forgetRegistration(entry);
   }
 
   /** Whether an entry registered less than `USE_IN_FLIGHT_BOUND_MS` before `now` is still open. */
@@ -1370,7 +1381,8 @@ function plainTargetUrl(target: ProxyTarget): URL | null {
 /**
  * An agent socket's caller (`agentSocketCaller`): an agent-type principal on
  * the `ssh_agent` interface carrying nothing that widens it — no project, no
- * admin flag — so the per-secret grants and the registry gate always apply.
+ * admin flag — and no token's id, so the per-secret grants and the registry
+ * gate always apply.
  */
 function isAgentSocketCaller(caller: CallerContext | undefined): caller is CallerContext {
   return (
@@ -1378,7 +1390,8 @@ function isAgentSocketCaller(caller: CallerContext | undefined): caller is Calle
     caller.principal_type === PrincipalType.AGENT &&
     caller.interface === "ssh_agent" &&
     caller.project === undefined &&
-    caller.admin_scope === undefined
+    caller.admin_scope === undefined &&
+    caller.token_id === undefined
   );
 }
 
@@ -1386,8 +1399,8 @@ function isAgentSocketCaller(caller: CallerContext | undefined): caller is Calle
  * A trusted proxy socket's caller (`proxySocketCaller`): an agent-type
  * principal on the `proxy` interface, marked tokenless, holding at least one
  * secret-name pattern — an empty list restricts no name — and one of the two
- * ways it came in, and carrying nothing that widens it: no project, no admin
- * flag.
+ * ways it came in, and carrying nothing that widens it — no project, no admin
+ * flag — and no token's id.
  */
 function isProxySocketCaller(caller: CallerContext | undefined): caller is CallerContext {
   return (
@@ -1400,8 +1413,19 @@ function isProxySocketCaller(caller: CallerContext | undefined): caller is Calle
     caller.secrets.length > 0 &&
     isProxyTrustedBy(caller.trusted_by) &&
     caller.project === undefined &&
-    caller.admin_scope === undefined
+    caller.admin_scope === undefined &&
+    caller.token_id === undefined
   );
+}
+
+/**
+ * One reading of a token for the door (`verifyToken`) and for a call it has admitted
+ * (`assertCallerHolds`), so that both answer one code at every instant: revoked, then expired.
+ */
+function assertTokenHolds(store: SqliteStore, jti: string, expiresAt: number | undefined): void {
+  const now = Date.now();
+  if (store.isTokenRevoked(jti, now)) throw VaultError.tokenRevoked();
+  if (typeof expiresAt === "number" && expiresAt <= now) throw VaultError.tokenExpired();
 }
 
 /** Active and unexpired by the clock, the read-only twin of `assertUsable` an enumeration may apply. */
@@ -1728,17 +1752,59 @@ interface BootstrapPlan {
 type BootstrapClaim =
   | { kind: "taken" }
   | { kind: "unusable"; current: Secret | undefined }
-  | { kind: "refused"; error: VaultError; endsChild: boolean };
+  | { kind: "refused"; error: VaultError; endsSecret: boolean };
 
-/** A use from its value block on: what its row at a wipe records, and whether a row of it is written. */
+/** What refuses a caller at a judgement: the answer, and what the failed row holds beside the site's own detail. */
+interface CallerRefusal {
+  readonly answer: VaultError;
+  readonly row: { readonly required_permission?: Permission; readonly error: ErrorCode };
+}
+
+/** A use from its value block on: what its row records where it is ended, and whether a row of it is written. */
 interface OpenUse extends UseMark {
   secretId: string;
+  handle: string;
   detail: Record<string, unknown>;
   /** The call's attribution, holding `use: this`. */
   attribution: AuditAttribution;
   logger: AuditLogger;
   abort: AbortController;
-  sealed: boolean;
+}
+
+/** An ended use goes no further; a second judgement asks it of the first one's registration, under which it runs. */
+function assertNotEnded(use: OpenUse | undefined): void {
+  if (use?.ending !== undefined) throw use.ending;
+}
+
+/** What one `useSecret` call keeps over its judgements. */
+interface UseCall {
+  /**
+   * The call's registration, from its first value block until it returns. A second judgement runs
+   * under it until it registers anew, so that a wipe finds the use in flight at every moment.
+   */
+  use?: OpenUse;
+}
+
+/** The rows a use's state was read from, or those the store holds now. */
+interface StateRows {
+  secret?: Secret;
+  token?: OAuthTokenRow;
+  policy?: InjectionPolicyRow;
+  mcp?: McpServerRow;
+}
+
+/** What tells two readings of a secret's state apart: each write draws its row's IV anew, and nothing here is decrypted. */
+function stateMark({ secret, token, policy, mcp }: StateRows): string {
+  const drawn = (iv: Uint8Array | null | undefined): string | null =>
+    iv ? Buffer.from(iv).toString("hex") : null;
+  return JSON.stringify([
+    secret?.status,
+    secret?.expires_at,
+    drawn(secret?.ct_iv),
+    drawn(token?.access_token_iv),
+    drawn(policy?.policy_iv),
+    drawn(mcp?.config_iv),
+  ]);
 }
 
 const SPAWN_AUDIT_KEYS: Record<keyof SpawnAuditFields, true> = {
@@ -1824,6 +1890,8 @@ interface RenderRecord {
   error?: ErrorCode;
   reason?: RenderFailureReason;
   slotError?: (slotId: string) => ErrorCode | undefined;
+  /** The secret whose `use` grant was gone at the second judgement: its row names the permission. */
+  denied?: string;
 }
 
 const RENDER_SPAWN_AUDIT_KEYS: Record<
@@ -1913,6 +1981,11 @@ interface RenderEngine {
     slotHandle: string,
     key: { id: string; handle: string; entry: string; digest: string },
   ) => Promise<JudgedSlot>;
+  readonly callerRefusal: (
+    secretId: string,
+    handle: string,
+    onHolds: () => void,
+  ) => CallerRefusal | undefined;
 }
 
 /** A render from its hold to its wipe: the judged entry, the hold, and what the wipe zeroes, empties and drops. */
@@ -2009,6 +2082,7 @@ class RenderCall {
   private writeRows(record: RenderRecord): void {
     const { s, secret, judged } = this.held;
     const success = record.error === undefined;
+    const lacked = (id: string) => (id === record.denied ? { required_permission: "use" } : {});
     s.store.transaction(() => {
       this.held.auditUse(
         secret.id,
@@ -2018,6 +2092,7 @@ class RenderCall {
           written: record.written,
           ...record.flags,
           ...record.spawn,
+          ...lacked(secret.id),
           ...(record.error === undefined ? {} : { error: record.error }),
           ...(record.reason === undefined ? {} : { reason: record.reason }),
         },
@@ -2027,7 +2102,12 @@ class RenderCall {
         const error = record.slotError?.(slot.id);
         this.held.auditUse(
           slot.id,
-          { ...this.slotRow, ...record.flags, ...(error === undefined ? {} : { error }) },
+          {
+            ...this.slotRow,
+            ...record.flags,
+            ...lacked(slot.id),
+            ...(error === undefined ? {} : { error }),
+          },
           success,
         );
       }
@@ -2185,6 +2265,70 @@ class RenderCall {
     return values;
   }
 
+  /**
+   * The caller judged again behind the last decrypt, on the key and on each slot. It answers in the
+   * same turn, so that nothing comes between the answer and the run: `undefined` where the caller
+   * may go on, else what to throw.
+   */
+  judgeAgain(): Promise<unknown> | undefined {
+    this.afterWait();
+    const { secret, handle } = this.held;
+    for (const { id, handle: target } of [{ id: secret.id, handle }, ...this.slots]) {
+      let holds = false;
+      try {
+        const refusal = this.held.callerRefusal(id, target, () => {
+          holds = true;
+        });
+        if (refusal === undefined) continue;
+        return this.refuseCaller(refusal.answer, refusal.row, id, holds);
+      } catch (fault) {
+        return this.refuseCaller(fault, { error: errorCodeOf(fault) }, id, holds);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The values wiped, the rows of such a refusal, or of a fault of the judgement's own read, then
+   * the end of the child whose secret's grant it was, as at the first judgement. An ended caller and
+   * the key's grant answer as there, unscanned as the key's own decrypt failure is; a slot's grant
+   * answers `RENDER_SLOT_REFUSED`.
+   */
+  private async refuseCaller(
+    thrown: unknown,
+    row: CallerRefusal["row"],
+    id: string,
+    holds: boolean,
+  ): Promise<unknown> {
+    const { s, secret, attribution, decrypted } = this.held;
+    for (const value of decrypted) wipeBuffer(value);
+    const { error } = row;
+    const outcome = {
+      written: this.control.written,
+      flags: this.flags,
+      denied: row.required_permission === undefined ? undefined : id,
+    };
+    const onSlot = holds && id !== secret.id;
+    let answer = thrown;
+    if (onSlot) {
+      answer = this.fail(
+        {
+          ...outcome,
+          error: ErrorCode.RENDER_SLOT_REFUSED,
+          slotError: (slotId) => (slotId === id ? error : undefined),
+        },
+        VaultError.renderSlotRefused(),
+      );
+    } else {
+      this.record({ ...outcome, error });
+      if (thrown instanceof VaultError) this.answer = thrown;
+    }
+    if (holds && (!onSlot || thrown instanceof VaultError)) {
+      await s.mcpRegistry.terminate(id, "use_denied", attribution.current());
+    }
+    return answer;
+  }
+
   compose(keyValue: Uint8Array, values: Uint8Array[]): { keyPem: string; content: Buffer } {
     const { judged } = this.held;
     const single = isSingleSlotTemplate(judged.template);
@@ -2314,6 +2458,31 @@ function computeCertificateRenewalStatus(row: CertificateRow): CertificateStatus
 }
 
 const givenKeyUnread = (): VaultError => VaultError.certInvalid("private key PEM is not parseable");
+const storedKeyUnread = (): VaultError =>
+  VaultError.vaultCorrupted("the stored certificate key does not parse");
+
+function assertRenewBeforeDays(days: number | undefined): void {
+  if (days === undefined) return;
+  if (!Number.isInteger(days) || days < 1 || days > MAX_RENEW_BEFORE_DAYS) {
+    throw VaultError.invalidInput(
+      `renewBeforeDays must be an integer between 1 and ${MAX_RENEW_BEFORE_DAYS}`,
+    );
+  }
+}
+
+/** The one order of refusals of an update and of the check ahead of an ACME order. */
+function updatableCertificate(store: SqliteStore, secretId: string): CertificateRow {
+  const row = store.getCertificate(secretId);
+  if (!row) throw VaultError.certNotConfigured();
+
+  const secret = store.getSecret(secretId);
+  if (!secret) throw VaultError.secretNotFound();
+  if (secret.status === SecretStatus.REVOKED) throw VaultError.secretRevoked();
+  for (const ca of [PRIMARY_CA, CLASSICAL_CA]) {
+    if (isCaOfKind(store, ca, secretId)) throw VaultError.invalidInput(ca.noUpdate);
+  }
+  return row;
+}
 
 /** A certificate's private key and what names it; `unread` makes the refusal of a text that gives none. */
 function namedKeyOf(
@@ -2343,6 +2512,19 @@ function certificateKeyStatus(
   const descriptor = named && (describePublicKey(named) ?? describeKeyOfUnnamedCurve(named));
   if (!descriptor) return { key_algorithm: null, key_class: null };
   return { key_algorithm: keyAlgorithmLabel(descriptor), key_class: keyClassOf(descriptor) };
+}
+
+function certificateStatusOf(row: CertificateRow): CertificateStatus {
+  return {
+    secret_id: row.secret_id,
+    subject: row.subject,
+    issuer: row.issuer,
+    not_before: row.not_before,
+    not_after: row.not_after,
+    auto_renew: row.auto_renew,
+    renewal_status: computeCertificateRenewalStatus(row),
+    ...certificateKeyStatus(row),
+  };
 }
 
 /** What a re-key stores beside the new certificate, each in place of what the record held. */
@@ -2411,6 +2593,12 @@ function isMarkOf(row: OAuthTokenRow, flowMark: unknown): boolean {
   return stored.length === presented.length && timingSafeEqual(stored, presented);
 }
 
+function assertHoldsStart(store: SqliteStore, secretId: string, flowMark: unknown): void {
+  if (!isMarkOf(pendingFlowRow(store, secretId), flowMark)) {
+    throw VaultError.oauthFlowFailed("OAuth flow superseded");
+  }
+}
+
 function rekeyedColumns(
   kek: Uint8Array,
   secretId: string,
@@ -2461,16 +2649,32 @@ function auditQueryFilters(options: AuditQueryOptions | undefined): Record<strin
   return filters;
 }
 
-const REGISTRY_REFUSALS: ReadonlySet<string> = new Set([
+const TOKEN_ENDS: ReadonlySet<string> = new Set([ErrorCode.TOKEN_REVOKED, ErrorCode.TOKEN_EXPIRED]);
+/** What `assertCallerHolds` refuses a caller with: a token's two ends, and the registry gate of one without. */
+const CALLER_REFUSALS: ReadonlySet<string> = new Set([
+  ...TOKEN_ENDS,
   ErrorCode.AGENT_NOT_FOUND,
-  ErrorCode.AGENT_EXISTS,
   ErrorCode.AGENT_INACTIVE,
 ]);
-const CREATE_REFUSALS: ReadonlySet<string> = new Set([ErrorCode.DUPLICATE_SECRET]);
+const REGISTRY_REFUSALS: ReadonlySet<string> = new Set([
+  ...CALLER_REFUSALS,
+  ErrorCode.AGENT_EXISTS,
+]);
+const CREATE_REFUSALS: ReadonlySet<string> = new Set([
+  ...CALLER_REFUSALS,
+  ErrorCode.DUPLICATE_SECRET,
+]);
 const TOKEN_REFUSALS: ReadonlySet<string> = new Set([
   ErrorCode.AGENT_NOT_FOUND,
   ErrorCode.AGENT_INACTIVE,
 ]);
+/** The detail of a refused re-mint's `token.create` row. */
+function rotationDetail(
+  subject: string,
+  principalType: TokenPrincipalType,
+): Record<string, unknown> {
+  return { subject, principal_type: principalType, rotation: true };
+}
 const MINTED_JTI = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /**
@@ -3185,10 +3389,11 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Create a secret. `caller` is attribution only — `create` is not grantable
-   * per secret (there is no secret to carry the row yet), so token scope
-   * governs it; without the caller every REST/MCP create wrote a NULL-principal
-   * row, which is the documented marker for the *trusted local path*.
+   * Create a secret. `caller` is asked whether it still holds and is attribution
+   * besides — `create` is not grantable per secret (there is no secret to carry
+   * the row yet), so token scope governs it; without the caller every REST/MCP
+   * create wrote a NULL-principal row, which is the documented marker for the
+   * *trusted local path*.
    */
   async createSecret(
     input: {
@@ -3202,22 +3407,29 @@ export class VaultEngine {
   ): Promise<CreateSecretResponse> {
     const s = this.assertUnlocked();
     try {
+      this.assertCallerHolds(s, caller);
       // Audit row committed in the same transaction as the secret row:
       // a crash cannot yield a created-but-unaudited secret, and an unwritable
       // audit log rolls the create back.
-      return await s.secretManager.createSecret(input, (result, secretId) => {
-        s.auditLogger.log({
-          eventType: AuditEventType.SECRET_CREATE,
-          secretId,
-          ...callerColumns(caller),
-          detail: {
-            handle: result.handle,
-            status: result.status,
-            ...callerInterfaceDetail(caller),
-          },
-          sessionId: this.sessionId ?? undefined,
-        });
-      });
+      return await s.secretManager.createSecret(
+        input,
+        (result, secretId) => {
+          s.auditLogger.log({
+            eventType: AuditEventType.SECRET_CREATE,
+            secretId,
+            ...callerColumns(caller),
+            detail: {
+              handle: result.handle,
+              status: result.status,
+              ...callerInterfaceDetail(caller),
+            },
+            sessionId: this.sessionId ?? undefined,
+          });
+        },
+        () => {
+          this.assertCallerHolds(s, caller);
+        },
+      );
     } catch (err) {
       this.refuseAudited(s, AuditEventType.SECRET_CREATE, err, {}, caller, {
         codes: CREATE_REFUSALS,
@@ -3289,6 +3501,17 @@ export class VaultEngine {
     }
 
     try {
+      this.assertCallKeys(s);
+      // On the secret the value is of: the name can have come to another during the wait.
+      this.judgeCaller(
+        s,
+        secretId as string,
+        caller,
+        "read",
+        AuditEventType.SECRET_READ,
+        { handle, action: "get_value" },
+        handle,
+      );
       s.auditLogger.log({
         eventType: AuditEventType.SECRET_READ,
         secretId,
@@ -3319,6 +3542,7 @@ export class VaultEngine {
    */
   listSecrets(project?: string, caller?: CallerContext): SecretInfo[] {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "list_secrets" });
     const { entries, listable } = this.listableEntries(s, project, caller);
     const listed = listable.map((entry) => entry.info);
 
@@ -3343,6 +3567,7 @@ export class VaultEngine {
         handle,
         value,
         (secretId) => {
+          this.assertCallerHolds(s, caller);
           s.auditLogger.log({
             eventType: AuditEventType.SECRET_CREATE,
             secretId,
@@ -3382,6 +3607,7 @@ export class VaultEngine {
         handle,
         newValue,
         (secretId) => {
+          this.assertCallerHolds(s, caller);
           s.auditLogger.log({
             eventType: AuditEventType.SECRET_ROTATE,
             secretId,
@@ -3397,6 +3623,17 @@ export class VaultEngine {
       this.auditDenied(s, AuditEventType.SECRET_ROTATE, err, { handle }, resolvedId, caller);
       throw await this.concealHandleError(s, err, handle, caller);
     }
+
+    // The kept connection alone, never `terminate`: that waits for a pending connect, and one
+    // begun under the older value ends itself where it publishes.
+    const kept = s.mcpRegistry.get(resolvedId as string);
+    if (kept !== undefined) {
+      await s.mcpRegistry.endEntry(
+        kept,
+        "credential_rotated",
+        attributionFromCaller(caller, this.sessionId),
+      );
+    }
   }
 
   /**
@@ -3407,7 +3644,13 @@ export class VaultEngine {
    */
   async secretNameTaken(name: string, project?: string, caller?: CallerContext): Promise<boolean> {
     const s = this.assertUnlocked();
-    const found = await s.secretManager.hasActiveSecret(name, project);
+    let found: boolean;
+    try {
+      found = await s.secretManager.hasActiveSecret(name, project);
+    } finally {
+      this.assertCallKeys(s);
+    }
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "name_taken" });
     this.auditVaultRead(s, caller, {
       operation: "name_taken",
       ...(project !== undefined ? { project: found ? project : true } : {}),
@@ -3419,6 +3662,7 @@ export class VaultEngine {
   /** The MCP pre-check's refusal of a name `secretNameTaken` found taken: `createSecret`'s `DUPLICATE_SECRET`, with its failed `secret.create` row. */
   async refuseTakenSecretName(name: string, caller?: CallerContext): Promise<never> {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.SECRET_CREATE, {});
     this.refuseAudited(
       s,
       AuditEventType.SECRET_CREATE,
@@ -3482,6 +3726,7 @@ export class VaultEngine {
       await s.secretManager.revokeSecret(
         handle,
         (secretId) => {
+          this.assertCallerHolds(s, caller);
           revokedId = secretId;
           if (isPrimaryCa(s.store, secretId)) {
             classicalRevoked = this.revokeClassicalCa(s, caller, { reason: "primary_revoked" });
@@ -3504,13 +3749,13 @@ export class VaultEngine {
       throw await this.concealHandleError(s, err, handle, caller);
     }
 
-    // A downstream stdio MCP child spawned with this credential outlives the
-    // revocation otherwise — it keeps running with the revoked plaintext in its
-    // environment until lock/destroy/TTL-seal, and use-driven slides push that
-    // out indefinitely. Terminated after the revoke commits, so a failed
-    // teardown cannot roll the revocation back.
+    // A use that has read the value and a downstream MCP child spawned with it
+    // outlive the revocation otherwise — the child keeps running with the revoked
+    // plaintext in its environment until lock/destroy/TTL-seal, and use-driven
+    // slides push that out indefinitely. Ended after the revoke commits, so a
+    // failed ending cannot roll the revocation back.
     if (revokedId) {
-      await this.endRevokedChild(s, revokedId, caller);
+      await this.endRevokedSecret(s, revokedId, attributionFromCaller(caller, this.sessionId));
     }
     return classicalRevoked;
   }
@@ -3550,16 +3795,27 @@ export class VaultEngine {
     });
   }
 
-  private async endRevokedChild(
+  /**
+   * What an ending of a secret ends, behind its commit: each registered use of it, `SECRET_REVOKED`
+   * with the row its own read of a revoked secret would leave, then the secret's MCP connection,
+   * under `attribution`. The end of a classical CA with its primary does not come here: no use of a
+   * vault-managed certificate is ever registered.
+   */
+  private async endRevokedSecret(
     s: UnlockedState,
     secretId: string,
-    caller: CallerContext | undefined,
+    attribution: AuditAttribution | undefined,
   ): Promise<void> {
-    await s.mcpRegistry.terminate(
-      secretId,
-      "secret_revoked",
-      attributionFromCaller(caller, this.sessionId),
-    );
+    for (const use of [...this.openUses]) {
+      if (use.secretId !== secretId) continue;
+      const { handle, detail } = use;
+      try {
+        this.endUse(use, VaultError.secretRevoked(echoHandle(handle)), { handle, ...detail });
+      } catch {
+        // The revoke stands, and the next use and the connection are still to be ended.
+      }
+    }
+    await s.mcpRegistry.terminate(secretId, "secret_revoked", attribution);
   }
 
   /** The child's end after a refusal whose row is written: a raw failure of it adds no second row. */
@@ -3582,30 +3838,47 @@ export class VaultEngine {
    * request-mediated (HTTP), process-mediated (process) or MCP proxy injector.
    * The secret plaintext is resolved inside the vault, injected, and wiped
    * before return; it never crosses the vault-to-agent boundary.
+   *
+   * An `mcp` use that turns out the older side of a write where it takes its
+   * seat is judged again from the start, once, on the same copy of the action.
    */
   async useSecret(
     handle: string,
     action: UseSecretAction,
     caller?: CallerContext,
   ): Promise<UseSecretResponse> {
+    const call: UseCall = {};
     try {
-      return await this.useSecretInner(handle, action, caller);
+      const s = this.assertUnlocked();
+      const copy = snapshotAction(action) as UseSecretAction;
+      const shapeRefusal = actionShapeRefusal(copy);
+      if (shapeRefusal !== undefined) throw VaultError.invalidInput(shapeRefusal);
+      try {
+        return await this.useSecretInner(s, handle, copy, caller, call, false);
+      } catch (err) {
+        if (!(err instanceof OlderStateSignal)) throw err;
+      }
+      return await this.useSecretInner(s, handle, copy, caller, call, true);
     } finally {
+      if (call.use !== undefined) this.openUses.delete(call.use);
       // Completion slide (throttled): a long-running action ends with a fresh
       // idle window instead of one aged by the action's own runtime.
       this.touchSession();
     }
   }
 
+  /**
+   * One judgement of a use and, where it passes, its run. An `mcp` use that is the older side
+   * leaves the first by `OlderStateSignal`, without a row; in the last it is refused.
+   */
   private async useSecretInner(
+    s: UnlockedState,
     handle: string,
-    sent: UseSecretAction,
-    caller?: CallerContext,
+    action: UseSecretAction,
+    caller: CallerContext | undefined,
+    call: UseCall,
+    last: boolean,
   ): Promise<UseSecretResponse> {
-    const s = this.assertUnlocked();
-    const action = snapshotAction(sent) as UseSecretAction;
-    const shapeRefusal = actionShapeRefusal(action);
-    if (shapeRefusal !== undefined) throw VaultError.invalidInput(shapeRefusal);
     const { type } = action;
     const faultRow = { handle, context: type };
     const bootstrap: SshBootstrapAction | undefined =
@@ -3616,17 +3889,28 @@ export class VaultEngine {
         : undefined;
 
     let secret: Secret | undefined;
-    let attribution: AuditAttribution | undefined;
+    // A row of a second judgement is the use's one row, from its first refusal on.
+    const mark: AuditAttribution | undefined = call.use && { use: call.use };
+    let attribution = mark;
     let policy: InjectionPolicy;
     let imapConnection: ConnectionConfig | undefined;
     let plan: BootstrapPlan | undefined;
     let use: OpenUse | undefined;
     let value: Uint8Array;
+    const read: StateRows = {};
     try {
       try {
         secret = await s.secretManager.resolveHandle(handle);
       } catch (err) {
         this.assertCallKeys(s);
+        this.refuseEndedCaller(
+          s,
+          caller,
+          AuditEventType.SECRET_USE,
+          faultRow,
+          undefined,
+          attribution,
+        );
         this.auditDenied(
           s,
           AuditEventType.SECRET_USE,
@@ -3634,12 +3918,23 @@ export class VaultEngine {
           { handle, context: action.type },
           undefined,
           caller,
+          attribution,
         );
         const concealed = await this.concealHandleError(s, err, handle, caller, toUseError);
         this.assertCallKeys(s);
         throw concealed;
       }
       this.assertCallKeys(s);
+      assertNotEnded(call.use);
+      // Ahead of the `try` below, whose `catch` ends the secret's child: another caller may share it.
+      this.refuseEndedCaller(
+        s,
+        caller,
+        AuditEventType.SECRET_USE,
+        faultRow,
+        secret.id,
+        attribution,
+      );
 
       // Per-secret policy enforcement (thesis §4.7) — before the injection
       // policy is read, any OAuth refresh runs, or the value is decrypted. A
@@ -3655,6 +3950,7 @@ export class VaultEngine {
           AuditEventType.SECRET_USE,
           { handle, context: action.type },
           handle,
+          attribution,
         );
       } catch (err) {
         const by = attributionFromCaller(caller, this.sessionId);
@@ -3669,9 +3965,10 @@ export class VaultEngine {
       // Attribution for the injector-written audit rows ("by whom" / "through
       // which interface", thesis §4.2.4) — per invocation, never injector state.
       attribution = attributionFromCaller(caller, this.sessionId);
+      if (mark !== undefined) attribution = { ...attribution, ...mark };
 
       policy = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
-        this.loadInjectionPolicy(s, (secret as Secret).id),
+        this.loadInjectionPolicy(s, (secret as Secret).id, undefined, read),
       );
       attribution = attributionUnderPolicy(attribution, policy);
 
@@ -3835,15 +4132,18 @@ export class VaultEngine {
       }
 
       if (plan === undefined) {
-        use = this.openUse(s, secret.id, { handle, context: type }, attribution);
+        assertNotEnded(call.use);
+        use = this.openUse(s, secret.id, handle, { handle, context: type }, attribution);
+        if (call.use !== undefined) this.openUses.delete(call.use);
+        call.use = use;
         attribution = use.attribution;
       }
       try {
         if (plan === undefined && secret.type === SecretType.OAUTH_TOKEN) {
-          const accessToken = await this.getOAuthAccessToken(secret.id, handle, caller, s);
+          const accessToken = await this.getOAuthAccessToken(secret.id, handle, caller, s, read);
           value = new TextEncoder().encode(accessToken);
         } else {
-          value = await this.decryptJudged(s, handle, secret.id);
+          value = await this.decryptJudged(s, handle, secret.id, read);
         }
       } catch (err) {
         if (plan !== undefined && !this.holdsCallKeys(s)) throw VaultError.vaultLocked();
@@ -3863,12 +4163,27 @@ export class VaultEngine {
         await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
         throw toUseError(err);
       }
-      if (use?.sealed) {
+      const ended = use && (s.auditLogger.sealed ? VaultError.vaultLocked() : use.ending);
+      if (ended !== undefined) {
         wipeBuffer(value);
-        throw VaultError.vaultLocked();
+        throw ended;
+      }
+      // A bootstrap whose keys are gone is not asked: `runSshBootstrap` answers the seal, in this turn.
+      if (plan === undefined || this.holdsCallKeys(s)) {
+        const refused = this.judgeAgain(
+          s,
+          secret.id,
+          caller,
+          plan?.detail ?? { handle, context: action.type },
+          handle,
+          attribution,
+        );
+        if (refused !== undefined) {
+          wipeBuffer(value);
+          throw await refused;
+        }
       }
     } catch (err) {
-      if (use !== undefined) this.openUses.delete(use);
       if (!isRecordedRefusal(err)) {
         try {
           this.auditDenied(
@@ -3918,14 +4233,15 @@ export class VaultEngine {
           );
 
         case "mcp": {
-          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
-            this.loadMcpServerConfig(s, secret.id, value),
+          const { id } = secret;
+          const config = this.auditedLoad(s, id, faultRow, attribution, () =>
+            this.loadMcpServerConfig(s, id, value, read),
           );
           // Judged again, as in every arm that loads what the guard judged: a write can land during
           // the decrypt.
           if (policy.pq_key_exchange) {
             const stored = { mcp: config };
-            await this.assertPqKeyExchangeAllowed(
+            const refused = this.assertPqKeyExchangeAllowed(
               s,
               action,
               stored,
@@ -3933,6 +4249,7 @@ export class VaultEngine {
               faultRow,
               attribution,
             );
+            if (refused !== undefined) await refused;
           }
           if (!config) {
             await s.mcpRegistry.terminate(secret.id, "config_removed", attribution);
@@ -3945,15 +4262,26 @@ export class VaultEngine {
             );
             throw VaultError.mcpServerNotConfigured(echoHandle(handle));
           }
-          return await s.mcpInjector.executeWithSecret(
-            action,
-            value,
-            policy,
-            config,
-            secret.id,
-            attribution,
-            use?.abort.signal,
-          );
+          try {
+            return await s.mcpInjector.executeWithSecret(
+              action,
+              value,
+              policy,
+              config,
+              id,
+              attribution,
+              use?.abort.signal,
+              () => this.storeHolds(s, id, read),
+            );
+          } catch (err) {
+            if (!last || !(err instanceof OlderStateSignal)) throw err;
+            const refusal = VaultError.mcpConnectFailed(
+              outside(config.server_name, [textOf(value)]),
+              vaultText`superseded while connecting`,
+            );
+            this.auditUse(s, id, { ...faultRow, error: refusal.code }, false, attribution);
+            throw refusal;
+          }
         }
 
         case "http": {
@@ -4027,7 +4355,7 @@ export class VaultEngine {
           );
           if (policy.pq_key_exchange) {
             const stored = { connection: config };
-            await this.assertPqKeyExchangeAllowed(
+            const refused = this.assertPqKeyExchangeAllowed(
               s,
               action,
               stored,
@@ -4035,6 +4363,7 @@ export class VaultEngine {
               faultRow,
               attribution,
             );
+            if (refused !== undefined) await refused;
           }
           return await s.databaseInjector.executeWithSecret(
             action,
@@ -4087,7 +4416,7 @@ export class VaultEngine {
           );
           if (policy.pq_key_exchange) {
             const stored = { connection };
-            await this.assertPqKeyExchangeAllowed(
+            const refused = this.assertPqKeyExchangeAllowed(
               s,
               action,
               stored,
@@ -4095,6 +4424,7 @@ export class VaultEngine {
               faultRow,
               attribution,
             );
+            if (refused !== undefined) await refused;
           }
           const mail = connection?.mail;
           // `tls: false` is the audited plaintext opt-out on the implicit-TLS
@@ -4387,6 +4717,9 @@ export class VaultEngine {
       // leaves from its record, any other with its code and one fixed text,
       // since a password stripped from a text the reader knows shows where it
       // occurs.
+      // Judged again once, and never where the use has been ended: there the logger answers the row
+      // below with the ending. A signal a last judgement's arm did not turn gets that row.
+      if (err instanceof OlderStateSignal && !last && use?.ending === undefined) throw err;
       if (!isRecordedRefusal(err)) {
         try {
           this.auditUse(
@@ -4410,22 +4743,48 @@ export class VaultEngine {
       throw leaveError(thrown, [textOf(value)], { action, handle });
     } finally {
       wipeBuffer(value);
-      if (use !== undefined) this.openUses.delete(use);
+    }
+  }
+
+  /**
+   * The question an `mcp` use is asked where it takes its seat (`McpConnectionRegistry.acquire`):
+   * whether the store still holds what the use read. What the store holds now is the newer side,
+   * whoever wrote it, this process or another.
+   */
+  private storeHolds(s: UnlockedState, secretId: string, read: StateRows): boolean {
+    try {
+      const secret = s.store.getSecret(secretId);
+      const now: StateRows = {
+        secret,
+        token:
+          secret?.type === SecretType.OAUTH_TOKEN ? s.store.getOAuthToken(secretId) : undefined,
+        policy: s.store.getInjectionPolicy(secretId),
+        mcp: s.store.getMcpServer(secretId),
+      };
+      return stateMark(now) === stateMark(read);
+    } catch (err) {
+      // A raw fault would reach the injector as a failed connect, its message in the answer.
+      throw toVaultError(err);
     }
   }
 
   /**
    * The value of the secret a call judged: a handle that has come to name
    * another secret meanwhile is `SECRET_REVOKED`, that secret's value wiped.
+   * Where `read` is given, it takes the row the value was read from.
    */
   private async decryptJudged(
     s: UnlockedState,
     handle: string,
     secretId: string,
+    read?: StateRows,
   ): Promise<Uint8Array> {
     let resolvedId: string | undefined;
     try {
-      const value = await s.secretManager.getSecretValue(handle, (id) => (resolvedId = id));
+      const value = await s.secretManager.getSecretValue(handle, (id, secret) => {
+        resolvedId = id;
+        if (read !== undefined) read.secret = secret;
+      });
       if (resolvedId !== secretId) {
         wipeBuffer(value);
         throw VaultError.secretRevoked(handle);
@@ -4502,7 +4861,8 @@ export class VaultEngine {
    * or an OAuth token refreshed (no credential can satisfy them: the docker,
    * SMTP and IMAP guards' placement); the two opt-ins and the allowlist are
    * each refused with a failed row and a message naming the TLS reading's
-   * origin, never the path's prefix or the query. Once the plain
+   * origin, never the path's prefix or the query. Behind the decrypt or the
+   * refresh the caller and its grant are judged again (`judgeAgain`). Once the plain
    * reading holds, every later row of the request names its `http://` origin
    * with `plain_http`; every row before it, and every row of a request on its
    * TLS reading, names the TLS one. The lease carries a copy of the value — the
@@ -4528,6 +4888,7 @@ export class VaultEngine {
   ): Promise<ProxyLease> {
     const { s, read, url, judged } = this.beginProxyCall(caller, target, BY_USE);
     let value: Uint8Array | undefined;
+    let use: OpenUse | undefined;
     try {
       const admitted = await this.judgeProxyRequest(s, handle, caller, read, url, BY_USE, judged);
       this.assertCallKeys(s);
@@ -4537,7 +4898,7 @@ export class VaultEngine {
       // can be another registration's.
       const agentId = keptRecordAgentId(s.agentRegistry, caller);
 
-      const use = this.openUse(s, secret.id, { ...request }, attribution);
+      use = this.openUse(s, secret.id, handle, { ...request }, attribution);
       attribution = use.attribution;
       try {
         try {
@@ -4560,12 +4921,18 @@ export class VaultEngine {
           await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
           throw toVaultError(err);
         }
-        if (use.sealed) throw VaultError.vaultLocked();
-
+        this.assertCallKeys(s);
         // A seal during the awaits above has drained the open leases already: no
         // lease opens on a sealed engine.
         this.assertUnlocked();
-        this.assertCallKeys(s);
+        assertNotEnded(use);
+        const refused = this.judgeAgain(s, secret.id, caller, denied, handle, attribution);
+        if (refused !== undefined) {
+          // Dropped as well as wiped: the pass at the exit scans an error's text for a value.
+          wipeBuffer(value);
+          value = undefined;
+          throw await refused;
+        }
         return this.openProxyLease(
           secret.id,
           value.slice(),
@@ -4595,6 +4962,8 @@ export class VaultEngine {
           judged.secret?.id,
           caller,
           vaultText`the proxy resolution failed unexpectedly`,
+          BY_USE.eventType,
+          use?.attribution,
         ),
         value,
         handle,
@@ -4713,6 +5082,7 @@ export class VaultEngine {
       secret = await s.secretManager.resolveHandle(handle);
     } catch (err) {
       this.assertCallKeys(s);
+      this.refuseEndedCaller(s, caller, eventType, denied);
       this.auditDenied(s, eventType, err, denied, undefined, caller);
       const concealed = await this.concealHandleError(s, err, handle, caller);
       this.assertCallKeys(s);
@@ -4720,6 +5090,7 @@ export class VaultEngine {
     }
     judged.secret = secret;
     this.assertCallKeys(s);
+    this.refuseEndedCaller(s, caller, eventType, denied, secret.id);
 
     const attribution = attributionFromCaller(caller, this.sessionId);
     try {
@@ -5074,21 +5445,16 @@ export class VaultEngine {
       const fingerprint =
         binding === null ? {} : { host_key_fingerprint: sshKeyFingerprint(binding.hostKeyBlob) };
       const read = { operation: "agent_socket_identities", bound: binding !== null };
-      const agent = s.agentRegistry.findByName(caller.principal_id);
-      if (agent?.status !== AgentStatus.ACTIVE) {
-        const err = agent
-          ? VaultError.agentInactive(agent.name)
-          : VaultError.agentNotFound(caller.principal_id);
-        this.auditDenied(
-          s,
-          AuditEventType.VAULT_READ,
-          err,
-          { ...read, ...fingerprint },
-          undefined,
-          caller,
-        );
-        return [];
-      }
+      const refused = (): boolean => {
+        try {
+          this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { ...read, ...fingerprint });
+          return false;
+        } catch (err) {
+          if (err instanceof VaultError && CALLER_REFUSALS.has(err.code)) return true;
+          throw err;
+        }
+      };
+      if (refused()) return [];
       const leftOut: LeftOut = (secretId, fault, part) =>
         this.auditDenied(s, AuditEventType.SECRET_READ, fault, part, secretId, caller);
       let keys: AgentSocketKey[];
@@ -5101,6 +5467,7 @@ export class VaultEngine {
       // A seal during a decrypt: the keys are gone, so is the answer.
       this.assertUnlockedWithoutSlide();
       this.assertCallKeys(s);
+      if (refused()) return [];
       const pinned = (
         { secret, policy }: AgentSocketKey,
         { hostKeyBlob }: AgentBinding,
@@ -5141,7 +5508,8 @@ export class VaultEngine {
    * the first pinned name is refused `HOST_NOT_ALLOWED`. A bracketed pin names
    * its host unbracketed — `[2001:db8::1]:22` is the host `2001:db8::1`, the
    * spelling the allowlist must carry and the row records. Every refusal is the
-   * failed `secret.use` row `use_secret` writes, before the key is decrypted;
+   * failed `secret.use` row `use_secret` writes, before the key is decrypted, but
+   * the gate's and the grant's asked again behind the decrypt (`judgeAgain`);
    * the signature's one row names the host as the pin spells it and the key
    * type. No row and no message carries the key, the signature, the session
    * identifier, the data or the user name. A blob the vault has not derived
@@ -5189,6 +5557,7 @@ export class VaultEngine {
       this.assertCallKeys(s);
       const served = servable.find((key) => key.publicKeyBlob.equals(keyBlob));
       const secret = served?.secret ?? this.agentSocketDerivedSecret(s, keyBlob);
+      this.refuseEndedCaller(s, caller, AuditEventType.SECRET_USE, unresolved, secret?.id);
       if (secret === undefined) {
         const err = VaultError.secretNotFound();
         this.auditDenied(s, AuditEventType.SECRET_USE, err, unresolved, undefined, caller);
@@ -5286,8 +5655,9 @@ export class VaultEngine {
       const host = { host: bound.host, ...(bound.port !== undefined ? { port: bound.port } : {}) };
       if (!bound.allowed) throw refuse(VaultError.hostNotAllowed(bound.host), host);
 
-      const use = this.openUse(s, secret.id, detail, attribution);
+      const use = this.openUse(s, secret.id, handle, detail, attribution);
       attribution = use.attribution;
+      failed = { detail, secretId: secret.id, attribution };
       let signature: Buffer;
       try {
         try {
@@ -5304,11 +5674,17 @@ export class VaultEngine {
           );
           throw toVaultError(err);
         }
-        if (use.sealed) throw VaultError.vaultLocked();
+        this.assertCallKeys(s);
+        // A seal during the decrypt: no signature leaves a sealed engine.
+        this.assertUnlockedWithoutSlide();
+        assertNotEnded(use);
+        const refused = this.judgeAgain(s, secret.id, caller, denied, handle, attribution);
+        if (refused !== undefined) {
+          wipeBuffer(value);
+          value = undefined;
+          throw await refused;
+        }
         try {
-          // A seal during the decrypt: no signature leaves a sealed engine.
-          this.assertUnlockedWithoutSlide();
-          this.assertCallKeys(s);
           const key = loadPrivateKey(
             Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8"),
           );
@@ -5718,28 +6094,32 @@ export class VaultEngine {
    * But a refused `mcp` use ends it: that refusal rests on the stored configuration and the Node
    * alone, so no later use can have the connection either, and none reaches the comparison in
    * `McpInjector` that would end it. Asked before the decrypt and, by the arms that load `stored` again, after it.
+   * It passes in the caller's own turn, `undefined`, so that an arm awaits nothing between the
+   * caller's second judgement and its hand-over; a refusal is a promise that rejects with it.
    */
-  private async assertPqKeyExchangeAllowed(
+  private assertPqKeyExchangeAllowed(
     s: UnlockedState,
     action: UseSecretAction,
     stored: PqStoredConfig,
     secretId: string,
     row: Record<string, unknown>,
     attribution: AuditAttribution | undefined,
-  ): Promise<void> {
+  ): Promise<never> | undefined {
     try {
       assertPqKeyExchange(action, stored);
+      return undefined;
     } catch (err) {
       if (!isRecordedRefusal(err)) throw err;
       this.auditUse(s, secretId, { ...row, error: err.code }, false, attribution);
-      await this.terminateAfterRow(
+      return this.terminateAfterRow(
         s,
         secretId,
         "pq_key_exchange_enabled",
         attribution,
         action.type === "mcp" ? "terminate" : "terminateStdio",
-      );
-      throw err;
+      ).then(() => {
+        throw err;
+      });
     }
   }
 
@@ -5853,6 +6233,9 @@ export class VaultEngine {
       );
       return err;
     }
+    // Without the mark of a use judged a second time: the logger can refuse a marked row, which would
+    // roll the secret's end back.
+    const unmarked = attribution && withoutUse(attribution);
     const met = s.store.transaction(() => {
       const current = s.store.readBootstrapMark(secret.id);
       if (current === undefined) return false;
@@ -5862,19 +6245,15 @@ export class VaultEngine {
         secret.id,
         { ...row, error: err.code, secret_ended: ended, mark_at: current.at },
         false,
-        attribution,
+        unmarked,
         judging.eventType,
       );
       return true;
     });
     if (!met) return undefined;
+    if (attribution?.use !== undefined) attribution.use.recorded = true;
     try {
-      await this.terminateAfterRow(
-        s,
-        secret.id,
-        "secret_revoked",
-        attributionFromCaller(caller, this.sessionId),
-      );
+      await this.endRevokedSecret(s, secret.id, attributionFromCaller(caller, this.sessionId));
     } catch (ended) {
       return toUseError(ended);
     }
@@ -6012,7 +6391,7 @@ export class VaultEngine {
       if (this.bootstrapHolds.get(secret.id) === mark.claim) {
         const error = VaultError.sshBootstrapInFlight();
         this.auditUse(s, secret.id, { ...row, error: error.code }, false, attribution);
-        return { kind: "refused", error, endsChild: false };
+        return { kind: "refused", error, endsSecret: false };
       }
       const error = VaultError.sshBootstrapUnconfirmed();
       const ended = this.endSecretForBootstrap(s, secret.id, handle, caller);
@@ -6023,7 +6402,7 @@ export class VaultEngine {
         false,
         attribution,
       );
-      return { kind: "refused", error, endsChild: true };
+      return { kind: "refused", error, endsSecret: true };
     });
     if (claimed.kind === "unusable") {
       let refusal: unknown = VaultError.secretRevoked(echoHandle(handle));
@@ -6041,13 +6420,14 @@ export class VaultEngine {
       throw refusal;
     }
     if (claimed.kind === "refused") {
-      if (claimed.endsChild) {
-        await this.terminateAfterRow(
+      if (claimed.endsSecret) {
+        await this.endRevokedSecret(
           s,
           secret.id,
-          "secret_revoked",
           attributionFromCaller(caller, this.sessionId),
-        );
+        ).catch((err: unknown) => {
+          throw toUseError(err);
+        });
       }
       throw claimed.error;
     }
@@ -6107,12 +6487,13 @@ export class VaultEngine {
     }
 
     if (ends) {
-      await this.terminateAfterRow(
+      await this.endRevokedSecret(
         s,
         secret.id,
-        "secret_revoked",
         attributionFromCaller(caller, this.sessionId),
-      );
+      ).catch((err: unknown) => {
+        throw toUseError(err);
+      });
     }
     switch (outcome.kind) {
       case "done":
@@ -6203,7 +6584,9 @@ export class VaultEngine {
    * entry as this call loaded it, and last the slot limiter. A refusal of the first five is one
    * failed row `J` with its real code — on the slot's secret from the resolution on — with the
    * use path's end of a live child beside it, and reaches the caller as `RENDER_SLOT_REFUSED`;
-   * a lock and the limiter's refusal leave as they are, with no row.
+   * a lock and the limiter's refusal leave as they are, with no row. A caller that has ended is
+   * refused ahead of each of the five with its one row `J` and ends no child; a token's end leaves
+   * as itself.
    */
   private async judgeRenderSlot(
     s: UnlockedState,
@@ -6228,16 +6611,33 @@ export class VaultEngine {
       if (ends !== undefined) await s.mcpRegistry.terminate(slotId as string, ends, attribution);
       throw err;
     };
+    const askCaller = (): void => {
+      try {
+        this.refuseEndedCaller(s, caller, AuditEventType.SECRET_USE, row, slotId, attribution);
+      } catch (err) {
+        recorded = isRecordedRefusal(err);
+        throw err;
+      }
+    };
     try {
+      askCaller();
       if (caller !== undefined) {
         const parsed = parseHandle(slotHandle);
         if (tokenScopeRefusal(caller, parsed.project, parsed.name) !== undefined) {
           throw VaultError.accessDenied("Token does not grant access to this secret");
         }
       }
-      const slot = await s.secretManager.resolveHandle(slotHandle);
+      let slot: Secret;
+      try {
+        slot = await s.secretManager.resolveHandle(slotHandle);
+      } catch (err) {
+        if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
+        askCaller();
+        throw err;
+      }
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
       slotId = slot.id;
+      askCaller();
 
       try {
         this.checkResolvedCallerPolicy(
@@ -6320,7 +6720,9 @@ export class VaultEngine {
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
       if (
         err instanceof VaultError &&
-        (err.code === ErrorCode.VAULT_LOCKED || err.code === ErrorCode.RATE_LIMIT_EXCEEDED)
+        (err.code === ErrorCode.VAULT_LOCKED ||
+          err.code === ErrorCode.RATE_LIMIT_EXCEEDED ||
+          TOKEN_ENDS.has(err.code))
       ) {
         throw err;
       }
@@ -6336,15 +6738,17 @@ export class VaultEngine {
    * judgement; the hold on its host, port and path; every slot judged before anything is
    * decrypted; the client's key exchanges, where the key's or a slot's policy requires the
    * post-quantum one, and its key types, where every pin is a hybrid key; the registration; the
-   * key's decrypt and each slot's, bound to the judged ids; each value's shape and the content in
-   * one buffer; the one spawn; then `K` and every `S` in one transaction. From the registration
-   * on exactly one of the call, the call's own seal and `wipeKeys`' seal writes those rows; after
-   * a seal every way out answers `VAULT_LOCKED`. From the key's decrypt on, every way out is
-   * passed once: a recorded error leaves from its record, any other with its code and one fixed
-   * text, since a marker in a text the vault wrote would show where a value is part of it. The
-   * key's own decrypt failure alone leaves as it stands: no value of the call is in use at that
-   * point. It is called before the generic decrypt and never reaches the dispatch's choke point:
-   * its rows, its wipes and its error texts are its own.
+   * key's decrypt and each slot's, bound to the judged ids; the caller judged again, on the key and
+   * on each slot; each value's shape and the content in one buffer; the one spawn; then `K` and
+   * every `S` in one transaction. From the registration on exactly one of the call, the call's own
+   * seal and `wipeKeys`' seal writes those rows; after a seal every way out answers `VAULT_LOCKED`.
+   * From the key's decrypt on, every way out is passed once: a recorded error leaves from its
+   * record, any other with its code and one fixed text, since a marker in a text the vault wrote
+   * would show where a value is part of it. The key's own decrypt failure leaves as it stands,
+   * since no value of the call is in use at that point, and so does the second judgement's refusal
+   * of the caller or of the key's grant, which reads as the first's. It is called before the generic
+   * decrypt and never reaches the dispatch's choke point: its rows, its wipes and its error texts
+   * are its own.
    */
   private async runSftpRender(
     s: UnlockedState,
@@ -6372,6 +6776,8 @@ export class VaultEngine {
           this.auditUse(s, secretId, detail, success, attribution.current()),
         judgeSlot: (slotHandle, key) =>
           this.judgeRenderSlot(s, slotHandle, key, caller, attribution),
+        callerRefusal: (secretId, target, onHolds) =>
+          this.callerRefusal(s, secretId, caller, "use", target, onHolds),
       },
       judged,
     );
@@ -6384,6 +6790,8 @@ export class VaultEngine {
       try {
         const keyValue = await render.decryptKey();
         const values = await render.decryptSlots();
+        const refused = render.judgeAgain();
+        if (refused !== undefined) throw await refused;
         const { keyPem, content } = render.compose(keyValue, values);
         const run = await render.run(keyPem, content);
         render.read(run);
@@ -6410,40 +6818,49 @@ export class VaultEngine {
   private openUse(
     s: UnlockedState,
     secretId: string,
+    handle: string,
     detail: Record<string, unknown>,
     attribution: AuditAttribution | undefined,
   ): OpenUse {
     const entry: OpenUse = {
       recorded: false,
       secretId,
+      handle,
       detail,
       attribution: {},
       logger: s.auditLogger,
       abort: new AbortController(),
-      sealed: false,
     };
     entry.attribution = { ...attribution, use: entry };
     this.openUses.add(entry);
     return entry;
   }
 
-  /** A wipe under an open use: once, its signal aborted and, where it has no row yet, its failed `VAULT_LOCKED` row. */
-  private sealUse(use: OpenUse): void {
-    if (use.sealed) return;
-    use.sealed = true;
+  /**
+   * End an open use: its signal aborted, its one failed row written, `detail` with `ending`'s code,
+   * and the use marked with `ending`, which answers from then on. A use whose row is written is left
+   * alone and returns what it had. One whose ending's row cannot be written is ended without a row:
+   * what its context still reports would name the abort, not its cause.
+   */
+  private endUse(use: OpenUse, ending: VaultError, detail: Record<string, unknown>): void {
+    if (use.recorded) return;
     use.abort.abort();
-    if (!use.recorded) {
+    try {
       use.logger.log(
         withAttribution(
           {
             eventType: AuditEventType.SECRET_USE,
             secretId: use.secretId,
-            detail: { ...use.detail, error: ErrorCode.VAULT_LOCKED },
+            detail: { ...detail, error: ending.code },
             success: false,
           },
-          use.attribution,
+          withoutUse(use.attribution),
         ),
       );
+    } finally {
+      use.recorded = true;
+      use.ending = ending;
+      this.openUses.forgetRegistration(use);
     }
   }
 
@@ -6496,14 +6913,16 @@ export class VaultEngine {
    * key (other than `local_dirs`'s first name `sftp_local_dirs` standing
    * alone, moved below) is corruption. Where `timed` is given, it takes the
    * `updated_at` of the row a policy was read from (the proxy's check:
-   * `policy_updated_at`).
+   * `policy_updated_at`); where `read` is given, it takes the row itself.
    */
   private loadInjectionPolicy(
     s: UnlockedState,
     secretId: string,
     timed?: { policyUpdatedAt?: number },
+    read?: StateRows,
   ): InjectionPolicy {
     const row = s.store.getInjectionPolicy(secretId);
+    if (read !== undefined) read.policy = row;
     if (!row) {
       return {
         url_allowlist: [],
@@ -6609,16 +7028,14 @@ export class VaultEngine {
     // policy row — `admin`, at the interface and per secret. Before the stored
     // policy is decrypted, before the interpreter gate, before any registry
     // terminate.
+    const denied = { policy: "injection", handle };
     const secret = await this.resolveForConfig(
       s,
       handle,
       caller,
       "admin",
       AuditEventType.POLICY_GRANT,
-      {
-        policy: "injection",
-        handle,
-      },
+      denied,
     );
 
     const refuse = (message: string, reason: string): never =>
@@ -6721,7 +7138,8 @@ export class VaultEngine {
 
     // Policy write + audit row(s) in one transaction: the acknowledged-
     // interpreter row commits with the grant it acknowledges.
-    s.store.transaction(() => {
+    const refusal = { eventType: AuditEventType.POLICY_GRANT, detail: denied, secretId: secret.id };
+    this.writeUnderCaller(s, caller, refusal, () => {
       this.writeInjectionPolicy(s, secret.id, input, caller);
 
       if (gated) {
@@ -6886,13 +7304,18 @@ export class VaultEngine {
     return policy;
   }
 
-  /** Load a secret's downstream MCP server config, or undefined when unset; `value` is the use's decrypted value, if any. */
+  /**
+   * Load a secret's downstream MCP server config, or undefined when unset; `value` is the use's
+   * decrypted value, if any, and `read`, where given, takes the row.
+   */
   private loadMcpServerConfig(
     s: UnlockedState,
     secretId: string,
     value?: Uint8Array,
+    read?: StateRows,
   ): McpServerConfig | undefined {
     const row = s.store.getMcpServer(secretId);
+    if (read !== undefined) read.mcp = row;
     if (!row) return undefined;
     const text = decryptText(
       s.kek,
@@ -6942,34 +7365,19 @@ export class VaultEngine {
     const s = this.assertUnlocked();
     // Before the terminate below: a denied caller must not be able to kill
     // another principal's live downstream child by calling this repeatedly.
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      "rotate",
-      AuditEventType.POLICY_GRANT,
-      {
-        policy: "mcp_server",
-        handle,
-      },
-    );
+    const eventType = AuditEventType.POLICY_GRANT;
+    const denied = { policy: "mcp_server", handle };
+    const secret = await this.resolveForConfig(s, handle, caller, "rotate", eventType, denied);
     if (
       caller !== undefined &&
       this.mcpLaunchChanged(this.loadMcpServerConfig(s, secret.id), validated.data)
     ) {
+      this.refuseEndedCaller(s, caller, eventType, denied, secret.id);
       if (caller.admin_scope !== true) {
         this.auditScopeRefusal(caller, "setMcpServerConfig", "permission");
         throw VaultError.accessDenied("Token lacks permission: admin");
       }
-      this.checkResolvedCallerPolicy(
-        s,
-        secret.id,
-        caller,
-        "admin",
-        AuditEventType.POLICY_GRANT,
-        { policy: "mcp_server", handle },
-        handle,
-      );
+      this.checkResolvedCallerPolicy(s, secret.id, caller, "admin", eventType, denied, handle);
     }
 
     const enc = encryptText(
@@ -6978,7 +7386,7 @@ export class VaultEngine {
       AAD_MCP_SERVER_CONFIG(secret.id),
     );
     const now = Date.now();
-    s.store.transaction(() => {
+    this.writeUnderCaller(s, caller, { eventType, detail: denied, secretId: secret.id }, () => {
       s.store.upsertMcpServer({
         secret_id: secret.id,
         config_encrypted: enc.ciphertext,
@@ -7062,18 +7470,11 @@ export class VaultEngine {
   async deleteMcpServerConfig(handle: string, caller?: CallerContext): Promise<boolean> {
     const s = this.assertUnlocked();
     // Before the terminate: a denied caller must not reach the registry.
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      "rotate",
-      AuditEventType.POLICY_REVOKE,
-      {
-        policy: "mcp_server",
-        handle,
-      },
-    );
-    const removed = s.store.transaction(() => {
+    const eventType = AuditEventType.POLICY_REVOKE;
+    const denied = { policy: "mcp_server", handle };
+    const secret = await this.resolveForConfig(s, handle, caller, "rotate", eventType, denied);
+    const refusal = { eventType, detail: denied, secretId: secret.id };
+    const removed = this.writeUnderCaller(s, caller, refusal, () => {
       const deleted = s.store.deleteMcpServer(secret.id);
       s.auditLogger.log({
         eventType: AuditEventType.POLICY_REVOKE,
@@ -7152,17 +7553,9 @@ export class VaultEngine {
     const s = this.assertUnlocked();
     // Endpoint-authentication pins (DB TLS/CA, SSH host keys) bound the
     // allowlist decision — dropping them is a rotate-class change.
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      "rotate",
-      AuditEventType.POLICY_GRANT,
-      {
-        policy: "connection",
-        handle,
-      },
-    );
+    const eventType = AuditEventType.POLICY_GRANT;
+    const denied = { policy: "connection", handle };
+    const secret = await this.resolveForConfig(s, handle, caller, "rotate", eventType, denied);
 
     const enc = encryptText(
       s.kek,
@@ -7170,7 +7563,7 @@ export class VaultEngine {
       AAD_CONNECTION_CONFIG(secret.id),
     );
     const now = Date.now();
-    s.store.transaction(() => {
+    this.writeUnderCaller(s, caller, { eventType, detail: denied, secretId: secret.id }, () => {
       s.store.upsertConnectionConfig({
         secret_id: secret.id,
         config_encrypted: enc.ciphertext,
@@ -7257,18 +7650,11 @@ export class VaultEngine {
   /** Remove a secret's endpoint-authentication config. */
   async deleteConnectionConfig(handle: string, caller?: CallerContext): Promise<boolean> {
     const s = this.assertUnlocked();
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      "rotate",
-      AuditEventType.POLICY_REVOKE,
-      {
-        policy: "connection",
-        handle,
-      },
-    );
-    return s.store.transaction(() => {
+    const eventType = AuditEventType.POLICY_REVOKE;
+    const denied = { policy: "connection", handle };
+    const secret = await this.resolveForConfig(s, handle, caller, "rotate", eventType, denied);
+    const refusal = { eventType, detail: denied, secretId: secret.id };
+    return this.writeUnderCaller(s, caller, refusal, () => {
       const deleted = s.store.deleteConnectionConfig(secret.id);
       s.auditLogger.log({
         eventType: AuditEventType.POLICY_REVOKE,
@@ -7300,9 +7686,9 @@ export class VaultEngine {
    * DUPLICATE_SECRET. A revoke that commits behind the collision frees the
    * name, so the creation runs once more: a new secret, or what it throws.
    *
-   * On the fresh path `caller` is attribution only, exactly as on
-   * `createSecret`: `create` is not grantable per secret, so token scope
-   * governs it — but without the caller a token-bearing connect wrote
+   * On the fresh path `caller` is asked whether it still holds and is
+   * attribution besides, exactly as on `createSecret`: `create` is not
+   * grantable per secret, so token scope governs it — but without the caller a token-bearing connect wrote
    * NULL-principal rows, which is the documented marker for the *trusted local
    * path*, so a REST/MCP/CLI-token connect was indistinguishable from a
    * local one in the trail. The resume is gated: a
@@ -7454,9 +7840,13 @@ export class VaultEngine {
         (response, id) => {
           created = commitOAuthRow(id, response.handle, false);
         },
+        () => {
+          this.assertCallerHolds(s, caller);
+        },
       );
       return { handle: result.handle, ...created };
     };
+    this.assertCallerHolds(s, caller);
     try {
       return await create();
     } catch (createErr) {
@@ -7469,6 +7859,18 @@ export class VaultEngine {
         [existing] = await s.secretManager.findByHandle(handle);
       } catch {
         throw createErr;
+      }
+      const denied = {
+        name,
+        provider: providerConfig.provider,
+        grant_type: providerConfig.grant_type,
+      };
+      const flowId = holdsPendingFlow(existing) ? existing?.id : undefined;
+      try {
+        this.refuseEndedCaller(s, caller, AuditEventType.OAUTH_AUTHORIZE, denied, flowId);
+      } catch (endedErr) {
+        if (endedErr instanceof VaultError && CALLER_REFUSALS.has(endedErr.code)) onDenialAudited();
+        throw endedErr;
       }
       // A handle finds revoked secrets only where no live one holds the name.
       if (existing?.status === SecretStatus.REVOKED) return create();
@@ -7490,7 +7892,7 @@ export class VaultEngine {
           caller,
           "rotate",
           AuditEventType.OAUTH_AUTHORIZE,
-          { name, provider: providerConfig.provider, grant_type: providerConfig.grant_type },
+          denied,
           handle,
         );
       } catch (gateErr) {
@@ -7504,6 +7906,7 @@ export class VaultEngine {
         throw gateErr;
       }
       const restarted = s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
         // Another process can commit a completion or a revoke since the test above.
         const found = s.store.getSecret(existingId);
         if (found?.status === SecretStatus.REVOKED) return "revoked";
@@ -7514,6 +7917,35 @@ export class VaultEngine {
       if (restarted !== "revoked") return { handle, ...restarted };
       onResolved(undefined);
       return create();
+    }
+  }
+
+  /**
+   * Whether the secret still holds the start that `flowMark` names, asked by a
+   * running flow ahead of a request that carries its client secret and while it
+   * waits. Synchronous, so that no turn comes between the answer and the
+   * request. A refusal is the completion's, with the completion's one failed
+   * `oauth.callback` row; a pass writes none, since it is a step of the request
+   * or the completion that follows. Neither slides the session: a flow that
+   * waits is no use of the vault.
+   *
+   * An error that is no refusal leaves no row. A flow that waits asks again,
+   * and a row an ask would fill the trail behind a flow that can still
+   * complete. Ahead of a request such an error ends the flow, which nothing
+   * then records: an accepted limit.
+   */
+  assertFlowPending(secretId: string, flowMark: string): void {
+    try {
+      const s = this.assertUnlockedWithoutSlide();
+      try {
+        assertHoldsStart(s.store, secretId, flowMark);
+      } catch (err) {
+        if (err instanceof VaultError) this.auditRefusedFlow(s, secretId, err);
+        throw err;
+      }
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the OAuth flow check failed unexpectedly`);
     }
   }
 
@@ -7548,20 +7980,29 @@ export class VaultEngine {
       try {
         this.doCompleteOAuthFlow(s, secretId, accessToken, refreshToken, expiresAt, flowMark);
       } catch (err) {
-        const status = s.store.getSecret(secretId)?.status;
-        this.auditDenied(
-          s,
-          AuditEventType.OAUTH_CALLBACK,
-          err,
-          status === undefined ? {} : { status },
-          secretId,
-        );
+        this.auditRefusedFlow(s, secretId, err);
         throw err;
       }
     } catch (err) {
       if (err instanceof VaultError) throw err;
       throw VaultError.internalError(vaultText`the OAuth completion failed unexpectedly`);
     }
+  }
+
+  private auditRefusedFlow(
+    s: UnlockedState,
+    secretId: string,
+    err: unknown,
+    position: { action?: string } = {},
+  ): void {
+    const status = s.store.getSecret(secretId)?.status;
+    this.auditDenied(
+      s,
+      AuditEventType.OAUTH_CALLBACK,
+      err,
+      { ...(status === undefined ? {} : { status }), ...position },
+      secretId,
+    );
   }
 
   private doCompleteOAuthFlow(
@@ -7599,9 +8040,7 @@ export class VaultEngine {
     // Token write, ACTIVE transition and audit row in one transaction —
     // previously a crash between them could leave tokens on a PENDING secret.
     s.store.transaction(() => {
-      if (!isMarkOf(pendingFlowRow(s.store, secretId), flowMark)) {
-        throw VaultError.oauthFlowFailed("OAuth flow superseded");
-      }
+      assertHoldsStart(s.store, secretId, flowMark);
       s.store.updateOAuthToken(secretId, tokenUpdate);
 
       s.store.updateSecret(secretId, {
@@ -7664,15 +8103,8 @@ export class VaultEngine {
       const s = this.assertUnlocked();
       // Deny before joining an in-flight refresh: a denied caller must neither
       // trigger a refresh_token POST nor await another principal's result.
-      this.checkResolvedCallerPolicy(
-        s,
-        secretId,
-        caller,
-        "rotate",
-        AuditEventType.OAUTH_REFRESH,
-        { action: "refresh" },
-        handle,
-      );
+      const denied = { action: "refresh" };
+      this.judgeCaller(s, secretId, caller, "rotate", AuditEventType.OAUTH_REFRESH, denied, handle);
       return await this.joinOrStartRefresh(secretId, caller);
     } catch (err) {
       if (err instanceof VaultError) throw err;
@@ -7911,7 +8343,8 @@ export class VaultEngine {
     }
 
     // Rotated tokens and their audit row commit together: a possibly
-    // rotated-away refresh_token is never stored unaudited.
+    // rotated-away refresh_token is never stored unaudited. The caller is not asked again here:
+    // a refusal would lose the refresh_token the provider has rotated.
     s.store.transaction(() => {
       if (s.store.getSecret(secretId)?.status === SecretStatus.REVOKED) {
         throw VaultError.secretRevoked(handle);
@@ -7946,15 +8379,8 @@ export class VaultEngine {
    */
   getOAuthTokenStatus(secretId: string, caller?: CallerContext, handle?: string): OAuthTokenStatus {
     const s = this.assertUnlocked();
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      { config: "oauth_status" },
-      handle,
-    );
+    const detail = { config: "oauth_status" };
+    this.judgeCaller(s, secretId, caller, "read", AuditEventType.SECRET_READ, detail, handle);
 
     const oauthRow = s.store.getOAuthToken(secretId);
     if (!oauthRow) {
@@ -7992,13 +8418,15 @@ export class VaultEngine {
    * one the caller already resolved (`useSecret` holds it); without it the
    * handle is rebuilt from the secret's own name, so a lazy expiry here writes
    * the same `secret.expire { handle }` row and queues the same downstream
-   * terminate as every other lazy-expiry path.
+   * terminate as every other lazy-expiry path. Where `read` is given, it takes
+   * the secret's row and the token row the answer was read from.
    */
   private async getOAuthAccessToken(
     secretId: string,
     handle?: string,
     caller?: CallerContext,
     s: UnlockedState = this.assertUnlocked(),
+    read?: StateRows,
   ): Promise<string> {
     // No denial row here: the callers are `useSecret` and `resolveForProxy`,
     // whose own catch writes the attributed `secret.use` refusal — a second,
@@ -8024,6 +8452,7 @@ export class VaultEngine {
 
     const oauthRow = s.store.getOAuthToken(secretId);
     if (!oauthRow) throw VaultError.oauthNotConfigured();
+    if (read !== undefined) Object.assign(read, { secret, token: oauthRow });
 
     // Auto-refresh if expired or within 60s of expiry
     const AUTO_REFRESH_BUFFER_MS = 60_000;
@@ -8043,6 +8472,7 @@ export class VaultEngine {
             refreshed.access_token_iv &&
             refreshed.access_token_tag
           ) {
+            if (read !== undefined) read.token = refreshed;
             return decryptText(
               s.kek,
               refreshed.access_token_encrypted,
@@ -8116,6 +8546,7 @@ export class VaultEngine {
     caller?: CallerContext,
   ): ExpiringOAuthTokenInfo[] {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "expiring_oauth" });
     // The metadata join is built only once a row needs it: `secretInfoById`
     // KEK-decrypts every secret name in the vault, and a health census with
     // nothing expiring is the common case.
@@ -8150,6 +8581,46 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
+   * What an ACME issuance asks ahead of its first request to the CA, since a
+   * refusal of the import behind it loses an issued certificate: what the import
+   * will refuse of these three, in its order and its words. The import tests them
+   * again in its own transaction, so a name taken during the order still loses
+   * the certificate.
+   *
+   * A refusal leaves one failed `cert.issue` row, `action: "acme_issue"`. Where
+   * it passes, its read's `vault.read` row is the trail's only mark that an
+   * issuance began; one that cannot be written withholds the pass.
+   *
+   * `caller` is the import's: asked whether it still holds, first and again
+   * behind the name's derivation, and attribution besides.
+   */
+  async assertCertificateImportable(
+    options: { name: string; project?: string; renewBeforeDays?: number },
+    caller?: CallerContext,
+  ): Promise<void> {
+    try {
+      const s = this.assertUnlocked();
+      const { name, project, renewBeforeDays } = options;
+      const action = "acme_issue";
+      try {
+        this.assertCallerHolds(s, caller);
+        assertRenewBeforeDays(renewBeforeDays);
+        formatHandle(name, project);
+        const taken = await s.secretManager.hasActiveSecret(name, project);
+        this.assertCallerHolds(s, caller);
+        if (taken) throw VaultError.duplicateSecret(name);
+      } catch (err) {
+        this.auditDenied(s, AuditEventType.CERT_ISSUE, err, { name, action }, undefined, caller);
+        throw err;
+      }
+      this.auditVaultRead(s, caller, { operation: action, found: false });
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the certificate issuance check failed unexpectedly`);
+    }
+  }
+
+  /**
    * Import a certificate: the private key is stored KEK-encrypted, the public
    * material (cert/chain/CSR) verbatim. With a certificate the key/cert pair is
    * verified before anything is written and the parsed notAfter becomes the
@@ -8163,9 +8634,9 @@ export class VaultEngine {
    * needs to show. The secret, its certificate row and both success rows commit
    * in one transaction, so a refusal leaves no secret and its row names none.
    *
-   * `caller` is attribution only, exactly as on `createSecret`: `create` is not
-   * grantable per secret (there is no secret to carry the row yet), so
-   * token scope governs it — but without the caller a token-bearing import
+   * `caller` is asked whether it still holds and is attribution besides, exactly
+   * as on `createSecret`: `create` is not grantable per secret (there is no
+   * secret to carry the row yet), so token scope governs it — but without the caller a token-bearing import
    * wrote NULL-principal rows, which is the documented marker for the *trusted
    * local path*, so a REST/MCP/CLI-token import was indistinguishable from
    * a local one in the trail.
@@ -8180,6 +8651,7 @@ export class VaultEngine {
     try {
       const s = this.assertUnlocked();
       try {
+        this.assertCallerHolds(s, caller);
         return await this.doImportCertificate(s, name, privateKeyPem, opts, project, caller);
       } catch (err) {
         this.auditDenied(
@@ -8213,16 +8685,7 @@ export class VaultEngine {
   ): Promise<{ handle: string; secretId: string }> {
     const o = opts ?? {};
 
-    if (
-      o.renewBeforeDays !== undefined &&
-      (!Number.isInteger(o.renewBeforeDays) ||
-        o.renewBeforeDays < 1 ||
-        o.renewBeforeDays > MAX_RENEW_BEFORE_DAYS)
-    ) {
-      throw VaultError.invalidInput(
-        `renewBeforeDays must be an integer between 1 and ${MAX_RENEW_BEFORE_DAYS}`,
-      );
-    }
+    assertRenewBeforeDays(o.renewBeforeDays);
 
     if (o.autoRenew === true && o.acmeIssued !== true) {
       throw VaultError.invalidInput(
@@ -8346,9 +8809,59 @@ export class VaultEngine {
         });
         this.withPqKeyExchange(s, id, o.pqKeyExchange, caller);
       },
+      () => {
+        this.assertCallerHolds(s, caller);
+      },
     );
 
     return { handle, secretId };
+  }
+
+  /**
+   * What a renewal and a re-key ask ahead of their first request to the CA,
+   * since a refusal of the update behind it loses an issued certificate: what
+   * `updateCertificate` refuses, in its order, and `read` right behind `rotate`,
+   * which both need and without which no key is read. A plain renewal reads the
+   * stored key too, as the update does: caller-less, with that read's own row,
+   * the only one where the check passes.
+   *
+   * An expired secret passes, since a renewal is what ends its expiry; nothing
+   * here stamps it. Without a caller everything but the grants binds.
+   *
+   * Its failed row is `cert.renew` with `action: "acme_renew"`. The update keeps
+   * every test and its own action, so that a failed `update_certificate` row
+   * behind an order says: issued at the CA, not stored.
+   *
+   * `handle` is the string the interface resolved the id from — it lets a
+   * concealed refusal read exactly like an unknown handle; absent, the
+   * refusal reads "Secret not found".
+   */
+  async assertCertificateUpdatable(
+    secretId: string,
+    options: { rekey?: boolean },
+    caller?: CallerContext,
+    handle?: string,
+  ): Promise<void> {
+    try {
+      const s = this.assertUnlocked();
+      const rekey = options.rekey === true;
+      const eventType = AuditEventType.CERT_RENEW;
+      const detail = { action: "acme_renew", ...(rekey ? { rekey } : {}) };
+      for (const permission of ["rotate", "read"] as const) {
+        this.judgeCaller(s, secretId, caller, permission, eventType, detail, handle);
+      }
+
+      try {
+        updatableCertificate(s.store, secretId);
+        if (!rekey) namedKeyOf(await this.readCertificatePrivateKey(s, secretId), storedKeyUnread);
+      } catch (err) {
+        this.auditDenied(s, eventType, err, detail, secretId, caller);
+        throw err;
+      }
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the certificate renewal check failed unexpectedly`);
+    }
   }
 
   /**
@@ -8388,6 +8901,13 @@ export class VaultEngine {
    * `opts.handle` is the string the interface resolved the id from — it lets a
    * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
+   *
+   * It answers the status it stored, from inside its transaction, so that no
+   * caller reads it behind the commit: one who holds `rotate` alone, or whose
+   * token has ended since, would be told a refusal of a write that stands. The
+   * write's own row covers that answer. Beside the certificate he brought, a
+   * holder of `rotate` without `read` learns the secret's id, `auto_renew` and
+   * the renewal's state.
    */
   async updateCertificate(
     secretId: string,
@@ -8395,7 +8915,7 @@ export class VaultEngine {
     chainPem?: string,
     opts?: { renewed?: boolean; handle?: string; rekey?: CertificateRekey },
     caller?: CallerContext,
-  ): Promise<void> {
+  ): Promise<CertificateStatus> {
     try {
       const s = this.assertUnlocked();
       const rekey = opts?.rekey;
@@ -8407,18 +8927,10 @@ export class VaultEngine {
         action: "update_certificate",
         ...(rekey === undefined ? {} : { rekey: true }),
       };
-      this.checkResolvedCallerPolicy(
-        s,
-        secretId,
-        caller,
-        "rotate",
-        eventType,
-        detail,
-        opts?.handle,
-      );
+      this.judgeCaller(s, secretId, caller, "rotate", eventType, detail, opts?.handle);
 
       try {
-        await this.doUpdateCertificate(
+        return await this.doUpdateCertificate(
           s,
           secretId,
           certificatePem,
@@ -8445,16 +8957,8 @@ export class VaultEngine {
     chainPem?: string,
     rekey?: CertificateRekey,
     caller?: CallerContext,
-  ): Promise<void> {
-    const row = s.store.getCertificate(secretId);
-    if (!row) throw VaultError.certNotConfigured();
-
-    const secret = s.store.getSecret(secretId);
-    if (!secret) throw VaultError.secretNotFound();
-    if (secret.status === SecretStatus.REVOKED) throw VaultError.secretRevoked();
-    for (const ca of [PRIMARY_CA, CLASSICAL_CA]) {
-      if (isCaOfKind(s.store, ca, secretId)) throw VaultError.invalidInput(ca.noUpdate);
-    }
+  ): Promise<CertificateStatus> {
+    const row = updatableCertificate(s.store, secretId);
 
     // An attach's text is a caller's; a renewal's and a re-key's is a CA's answer.
     if (audit.eventType === AuditEventType.CERT_ISSUE) assertCertificatePemFits(certificatePem);
@@ -8467,9 +8971,7 @@ export class VaultEngine {
 
     const { key, descriptor } =
       rekey === undefined
-        ? namedKeyOf(await this.readCertificatePrivateKey(s, secretId), () =>
-            VaultError.vaultCorrupted("the stored certificate key does not parse"),
-          )
+        ? namedKeyOf(await this.readCertificatePrivateKey(s, secretId), storedKeyUnread)
         : namedKeyOf(rekey.privateKeyPem, givenKeyUnread);
     if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
     if (rekey !== undefined) assertRequestOfKey(rekey.csrPem, key);
@@ -8480,7 +8982,8 @@ export class VaultEngine {
     // a crash between them would leave a secret claiming a validity
     // window its stored certificate does not have. Only a re-key replaces the
     // CSR — renewal reuses it.
-    s.store.transaction(() => {
+    return s.store.transaction(() => {
+      this.assertCallerHolds(s, caller);
       if (s.store.getSecret(secretId)?.status === SecretStatus.REVOKED) {
         throw VaultError.secretRevoked();
       }
@@ -8519,6 +9022,7 @@ export class VaultEngine {
         sessionId: this.sessionId ?? undefined,
         success: true,
       });
+      return certificateStatusOf(s.store.getCertificate(secretId) as CertificateRow);
     });
   }
 
@@ -8540,15 +9044,8 @@ export class VaultEngine {
     handle?: string,
   ): CertificateStatus {
     const s = this.assertUnlocked();
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      { config: "certificate_status" },
-      handle,
-    );
+    const detail = { config: "certificate_status" };
+    this.judgeCaller(s, secretId, caller, "read", AuditEventType.SECRET_READ, detail, handle);
 
     const row = s.store.getCertificate(secretId);
     if (!row) {
@@ -8562,16 +9059,7 @@ export class VaultEngine {
       );
     }
 
-    const status: CertificateStatus = {
-      secret_id: secretId,
-      subject: row.subject,
-      issuer: row.issuer,
-      not_before: row.not_before,
-      not_after: row.not_after,
-      auto_renew: row.auto_renew,
-      renewal_status: computeCertificateRenewalStatus(row),
-      ...certificateKeyStatus(row),
-    };
+    const status = certificateStatusOf(row);
     this.auditConfigRead(s, secretId, caller, { config: "certificate_status" });
     return status;
   }
@@ -8604,15 +9092,8 @@ export class VaultEngine {
     pqKeyExchange: boolean;
   } {
     const s = this.assertUnlocked();
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      { config: "certificate_pem" },
-      handle,
-    );
+    const detail = { config: "certificate_pem" };
+    this.judgeCaller(s, secretId, caller, "read", AuditEventType.SECRET_READ, detail, handle);
 
     const row = s.store.getCertificate(secretId);
     if (!row) {
@@ -8679,15 +9160,8 @@ export class VaultEngine {
     caller?: CallerContext,
     handle?: string,
   ): Promise<string> {
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      { config: "certificate_private_key" },
-      handle,
-    );
+    const detail = { config: "certificate_private_key" };
+    this.judgeCaller(s, secretId, caller, "read", AuditEventType.SECRET_READ, detail, handle);
 
     const row = s.store.getCertificate(secretId);
     if (!row) {
@@ -8745,6 +9219,9 @@ export class VaultEngine {
    */
   getExpiringCertificateStatuses(caller?: CallerContext): ExpiringCertificateInfo[] {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, {
+      operation: "expiring_certificates",
+    });
     const now = Date.now();
     // Per-row window first: it needs no metadata, and building the join costs a
     // KEK decrypt of every secret name in the vault (see
@@ -8802,15 +9279,8 @@ export class VaultEngine {
   ): Promise<string | null> {
     try {
       const s = this.assertUnlocked();
-      this.checkResolvedCallerPolicy(
-        s,
-        secretId,
-        caller,
-        "read",
-        AuditEventType.SECRET_READ,
-        { config: "acme_account" },
-        handle,
-      );
+      const detail = { config: "acme_account" };
+      this.judgeCaller(s, secretId, caller, "read", AuditEventType.SECRET_READ, detail, handle);
 
       const row = s.store.getCertificate(secretId);
       if (!row) {
@@ -8863,11 +9333,18 @@ export class VaultEngine {
    * passes no caller and is exempt; admin_scope does not waive it. The
    * refusal is audited before it throws, as every interface scope refusal is
    * (`auditGovernanceRefusal`, the governance case of `auditScopeRefusal`).
+   * Ahead of that rule the caller is asked whether it still holds, its refusal
+   * one failed row of the method's own `eventType` and `detail`.
    */
   private assertUnscopedGovernanceCaller(
+    s: UnlockedState,
     caller: CallerContext | undefined,
     operation: string,
+    eventType: AuditEventType,
+    detail: Record<string, unknown> = {},
+    secretId?: string,
   ): void {
+    this.refuseEndedCaller(s, caller, eventType, detail, secretId);
     if (caller?.project !== undefined || (caller?.secrets?.length ?? 0) > 0) {
       this.auditGovernanceRefusal(caller, operation);
       throw VaultError.accessDenied("governance requires an unscoped admin token");
@@ -8969,14 +9446,15 @@ export class VaultEngine {
    * Governance operations have no per-secret referent, so the
    * `admin` check lives at the interface (REST route / CLI token path); the
    * engine adds the one vault-wide rule — a project-claimed caller is refused —
-   * and otherwise treats the `caller` as audit attribution only:
+   * and asks whether the `caller` still holds. It is attribution besides:
    * NULL principal columns mark the trusted local path.
    */
   registerAgent(input: RegisterAgentInput, caller?: CallerContext): Agent {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "registerAgent");
+    this.assertUnscopedGovernanceCaller(s, caller, "registerAgent", AuditEventType.AGENT_REGISTER);
     try {
       return s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
         const row = s.agentRegistry.register(input);
 
         s.auditLogger.log({
@@ -9002,7 +9480,9 @@ export class VaultEngine {
   /** Governance read: one `vault.read` row on success; the caller meets the unscoped-token rule and attributes the row. */
   getAgent(name: string, caller?: CallerContext): Agent {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "getAgent");
+    this.assertUnscopedGovernanceCaller(s, caller, "getAgent", AuditEventType.VAULT_READ, {
+      operation: "get_agent",
+    });
     let row: AgentRow;
     try {
       row = s.agentRegistry.getByName(name);
@@ -9019,7 +9499,9 @@ export class VaultEngine {
   /** Governance read: one `vault.read` row on success; the caller meets the unscoped-token rule and attributes the row. */
   listAgents(status: AgentStatus | "all" = AgentStatus.ACTIVE, caller?: CallerContext): Agent[] {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "listAgents");
+    this.assertUnscopedGovernanceCaller(s, caller, "listAgents", AuditEventType.VAULT_READ, {
+      operation: "list_agents",
+    });
     const now = Date.now();
     const agents = s.agentRegistry.list(status).map((row) => s.agentRegistry.toAgent(row, now));
     this.auditVaultRead(s, caller, {
@@ -9037,13 +9519,14 @@ export class VaultEngine {
    */
   updateAgent(name: string, input: UpdateAgentInput, caller?: CallerContext): Agent {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "updateAgent");
+    this.assertUnscopedGovernanceCaller(s, caller, "updateAgent", AuditEventType.AGENT_UPDATE);
     const fields = (["description", "owner"] as const).filter(
       (field) => input[field] !== undefined,
     );
 
     try {
       return s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
         const row = s.agentRegistry.updateMetadata(name, input);
 
         s.auditLogger.log({
@@ -9065,9 +9548,10 @@ export class VaultEngine {
   /** Reactivate a deactivated agent. Status only: tokens revoked on the way out stay revoked. */
   activateAgent(name: string, caller?: CallerContext): Agent {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "activateAgent");
+    this.assertUnscopedGovernanceCaller(s, caller, "activateAgent", AuditEventType.AGENT_ACTIVATE);
     try {
       return s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
         const row = s.agentRegistry.setStatus(name, AgentStatus.ACTIVE);
 
         s.auditLogger.log({
@@ -9096,9 +9580,15 @@ export class VaultEngine {
    */
   deactivateAgent(name: string, caller?: CallerContext): { revoked_tokens: number } {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "deactivateAgent");
+    this.assertUnscopedGovernanceCaller(
+      s,
+      caller,
+      "deactivateAgent",
+      AuditEventType.AGENT_DEACTIVATE,
+    );
     try {
       return s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
         const existing = s.agentRegistry.getByName(name);
         const row =
           existing.status === AgentStatus.INACTIVE
@@ -9139,13 +9629,14 @@ export class VaultEngine {
     caller?: CallerContext,
   ): { revoked_tokens: number; removed_grants: number } {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "deleteAgent");
+    this.assertUnscopedGovernanceCaller(s, caller, "deleteAgent", AuditEventType.AGENT_DELETE);
     let deleted: {
       registered: string;
       result: { revoked_tokens: number; removed_grants: number };
     };
     try {
       deleted = s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
         const row = s.agentRegistry.getByName(name);
         const revokedTokens = this.revokeLiveTokensForAgent(s, row.id, "agent_deleted", caller);
 
@@ -9254,25 +9745,30 @@ export class VaultEngine {
     }
     assertExpiresAt(input.expiresAt);
     const s = this.assertUnlocked();
+    const eventType = AuditEventType.POLICY_GRANT;
+    this.refuseEndedCaller(s, caller, eventType, { policy: "access" }, input.secretId);
     if (input.principalType === "agent") {
       try {
         s.agentRegistry.assertActive(input.principalId);
       } catch (err) {
-        this.refuseAudited(s, AuditEventType.POLICY_GRANT, err, {}, caller, {
-          codes: REGISTRY_REFUSALS,
-        });
+        this.refuseAudited(s, eventType, err, {}, caller, { codes: REGISTRY_REFUSALS });
       }
     }
+    const denied = {
+      policy: "access",
+      principal: `${input.principalType}:${input.principalId}`,
+    };
     this.checkResolvedCallerPolicy(
       s,
       input.secretId,
       caller,
       "admin",
-      AuditEventType.POLICY_GRANT,
-      { policy: "access", principal: `${input.principalType}:${input.principalId}` },
+      eventType,
+      denied,
       undefined,
     );
-    return s.store.transaction(() => {
+    const refusal = { eventType, detail: denied, secretId: input.secretId };
+    return this.writeUnderCaller(s, caller, refusal, () => {
       const policy = s.policyEngine.grantPolicy({ ...input, createdBy });
 
       s.auditLogger.log({
@@ -9301,6 +9797,8 @@ export class VaultEngine {
     // Resolved up front for the caller check; the lookup also lets the audit
     // row name the secret the revoked grant belonged to.
     const existing = s.store.getPolicy(policyId);
+    const eventType = AuditEventType.POLICY_REVOKE;
+    this.refuseEndedCaller(s, caller, eventType, { policy: "access" }, existing?.secret_id);
     if (!existing) {
       this.refuseAudited(
         s,
@@ -9320,16 +9818,18 @@ export class VaultEngine {
         { secretId: existing.secret_id },
       );
     }
+    const denied = { policy: "access", policy_id: policyId };
     this.checkResolvedCallerPolicy(
       s,
       existing.secret_id,
       caller,
       "admin",
-      AuditEventType.POLICY_REVOKE,
-      { policy: "access", policy_id: policyId },
+      eventType,
+      denied,
       undefined,
     );
-    s.store.transaction(() => {
+    const refusal = { eventType, detail: denied, secretId: existing.secret_id };
+    this.writeUnderCaller(s, caller, refusal, () => {
       s.policyEngine.revokePolicy(policyId);
 
       s.auditLogger.log({
@@ -9349,16 +9849,8 @@ export class VaultEngine {
    */
   listPolicies(secretId?: string, caller?: CallerContext, handle?: string): AccessPolicy[] {
     const s = this.assertUnlocked();
-    // A scoped token caller must name the secret it is asking about: the
-    // vault-wide listing cannot be checked against a single secret's policies.
-    // The exempt class is not scoped — an admin-scoped user token and the
-    // `--allow-tokenless` stdio server's synthetic caller list vault-wide
-    // exactly as the absent caller they stand in for does.
-    if (caller && !isAdminUserCaller(caller) && !secretId) {
-      throw VaultError.invalidInput("A secret id is required to list access policies");
-    }
     if (secretId) {
-      this.checkResolvedCallerPolicy(
+      this.judgeCaller(
         s,
         secretId,
         caller,
@@ -9367,6 +9859,16 @@ export class VaultEngine {
         { config: "access_policies" },
         handle,
       );
+    } else {
+      this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "list_policies" });
+    }
+    // A scoped token caller must name the secret it is asking about: the
+    // vault-wide listing cannot be checked against a single secret's policies.
+    // The exempt class is not scoped — an admin-scoped user token and the
+    // `--allow-tokenless` stdio server's synthetic caller list vault-wide
+    // exactly as the absent caller they stand in for does.
+    if (caller && !isAdminUserCaller(caller) && !secretId) {
+      throw VaultError.invalidInput("A secret id is required to list access policies");
     }
     const policies = s.policyEngine.listPolicies(secretId);
     if (secretId) {
@@ -9406,7 +9908,14 @@ export class VaultEngine {
     }
     assertExpiresAt(expiresAt);
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "setAgentPermissions");
+    this.assertUnscopedGovernanceCaller(
+      s,
+      caller,
+      "setAgentPermissions",
+      AuditEventType.POLICY_GRANT,
+      { policy: "access", via: "matrix" },
+      secretId,
+    );
     try {
       s.agentRegistry.assertActive(agentName);
     } catch (err) {
@@ -9414,17 +9923,19 @@ export class VaultEngine {
         codes: REGISTRY_REFUSALS,
       });
     }
+    const denied = { policy: "access", principal: `agent:${agentName}`, via: "matrix" };
     this.checkResolvedCallerPolicy(
       s,
       secretId,
       caller,
       "admin",
       AuditEventType.POLICY_GRANT,
-      { policy: "access", principal: `agent:${agentName}`, via: "matrix" },
+      denied,
       undefined,
     );
 
-    return s.store.transaction(() => {
+    const refusal = { eventType: AuditEventType.POLICY_GRANT, detail: denied, secretId };
+    return this.writeUnderCaller(s, caller, refusal, () => {
       const gatedBefore = s.policyEngine.hasActivePolicies(secretId);
 
       const removed = s.store.deletePoliciesForPrincipalOnSecret(secretId, "agent", agentName);
@@ -9481,7 +9992,9 @@ export class VaultEngine {
    */
   listAgentPolicies(agentName: string, caller?: CallerContext): AgentPolicy[] {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "listAgentPolicies");
+    this.assertUnscopedGovernanceCaller(s, caller, "listAgentPolicies", AuditEventType.VAULT_READ, {
+      operation: "list_agent_policies",
+    });
     let name: string;
     try {
       name = s.agentRegistry.getByName(agentName).name;
@@ -9548,6 +10061,7 @@ export class VaultEngine {
     assertAuditTimes(options);
     assertAuditLimitAndSecretId(options);
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "audit_query" });
     const page = s.auditQuery.query(this.scopedAuditOptions(s, options, scope));
     this.auditTrailRead(s, caller, "audit_query", options, page.length);
     return page;
@@ -9566,6 +10080,7 @@ export class VaultEngine {
     assertAuditTimes(options);
     assertAuditLimitAndSecretId(options);
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "audit_count" });
     const counts = s.auditQuery.count(this.scopedAuditOptions(s, options, scope));
     this.auditTrailRead(s, caller, "audit_count", { ...options, limit: undefined }, counts.total);
     return counts;
@@ -9738,8 +10253,59 @@ export class VaultEngine {
   }
 
   /**
-   * Record a scheduled renewal that failed after its retries — the daemon's
-   * one path with no engine write of its own. NULL principal: the
+   * Record an OAuth flow that ended behind its start and outside the engine: one
+   * failed `oauth.callback` row on the secret, with the flow's position as
+   * `action`. An end that `assertFlowPending` or `completeOAuthFlow` answered is
+   * not for it: they write their own row, without an `action`. It holds the
+   * error's code alone, never its text, which can be a provider's.
+   *
+   * It takes no caller: a flow can end long after the call that started it, and
+   * a principal here would read as an act of his. It does not slide the session:
+   * the end of a flow is no use of the vault. Throws on a sealed engine.
+   */
+  auditOAuthFlowFailure(
+    secretId: string,
+    action: "start" | "callback" | "exchange" | "device_start" | "poll",
+    error: unknown,
+  ): void {
+    this.auditRefusedFlow(this.assertUnlockedWithoutSlide(), secretId, error, { action });
+  }
+
+  /**
+   * Record an ACME order that ended between the engine's check ahead of it and
+   * its write, where no method of the engine is at work: one failed row,
+   * `cert.issue` without a secret for an issuance, else `cert.renew` on the
+   * secret, with the check's `action`: `update_certificate` and
+   * `import_certificate` say that the CA has issued. It holds the error's code
+   * alone, never its text or name, which can be a CA's or a callback's.
+   *
+   * `caller` is attribution alone, asked neither whether it still holds nor for
+   * a grant: a refusal here would lose the order's row. Throws on a sealed
+   * engine.
+   */
+  auditCertificateFailure(
+    operation:
+      | { kind: "issue"; name: string; project?: string }
+      | { kind: "renew" | "rekey"; secretId: string },
+    error: unknown,
+    caller?: CallerContext,
+  ): void {
+    const s = this.assertUnlocked();
+    if (operation.kind === "issue") {
+      const detail = { name: operation.name, action: "acme_issue" };
+      this.auditDenied(s, AuditEventType.CERT_ISSUE, error, detail, undefined, caller);
+      return;
+    }
+    const detail = {
+      action: "acme_renew",
+      ...(operation.kind === "rekey" ? { rekey: true } : {}),
+    };
+    this.auditDenied(s, AuditEventType.CERT_RENEW, error, detail, operation.secretId, caller);
+  }
+
+  /**
+   * Record a scheduled renewal that failed after its retries: the round's one
+   * summary, behind the rows each attempt has left. NULL principal: the
    * scheduler is the trusted local path, like `auditServerStart`. Throws on
    * a sealed engine; the scheduler swallows that (the audit write must not
    * halt the loop).
@@ -9764,6 +10330,7 @@ export class VaultEngine {
    */
   getAuditChainTail(caller?: CallerContext): AuditChainAnchor | null {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "audit_anchor" });
     this.auditVaultRead(s, caller, { operation: "audit_anchor" });
     return this.chainTailAnchor(s);
   }
@@ -9779,6 +10346,7 @@ export class VaultEngine {
     caller?: CallerContext,
   ): AuditChainVerificationReport {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, { operation: "audit_verify" });
     const anchor = options?.anchor;
     if (anchor && anchor.vault_id !== s.vaultId) {
       throw new VaultError(
@@ -9834,6 +10402,12 @@ export class VaultEngine {
    * mint the subject's registration and the replaced token's revocation are
    * judged by `assertRotationLive`, whose refusals are audited. Without it the
    * success row is as before.
+   *
+   * The agent is asked again as the first statement of the transaction that
+   * records the token, which is signed behind it, so none is signed for an
+   * agent another process deactivated or deleted meanwhile, nor for one
+   * registered under its name since: the registration judged first is the only
+   * one the token can go to.
    */
   createToken(
     subject: string,
@@ -9849,7 +10423,7 @@ export class VaultEngine {
   ): string {
     const s = this.assertUnlocked();
     const effectiveType = options?.principalType ?? "agent";
-    let agent: AgentRow | undefined;
+    let judged: AgentRow | undefined;
 
     try {
       for (const pattern of options?.secrets ?? []) {
@@ -9878,9 +10452,10 @@ export class VaultEngine {
       if (!isDateMillis(ttlMs)) throw notDateMillis("ttlMs");
 
       if (options?.rotation !== undefined) {
-        this.assertRotationLive(s, subject, effectiveType, options.rotation.previousJti);
+        judged = this.assertRotationLive(s, subject, effectiveType, options.rotation.previousJti);
+      } else if (effectiveType === "agent") {
+        judged = s.agentRegistry.assertActive(subject);
       }
-      agent = effectiveType === "agent" ? s.agentRegistry.assertActive(subject) : undefined;
     } catch (err) {
       if (options?.rotation !== undefined) throw err;
       this.refuseAudited(s, AuditEventType.TOKEN_CREATE, err, {}, undefined, {
@@ -9903,9 +10478,12 @@ export class VaultEngine {
     if (options?.project) payload.project = options.project;
     if (options?.secrets?.length) payload.secrets = options.secrets;
 
-    const token = this.signJwt(payload);
-
-    s.store.transaction(() => {
+    const mint = (): string => {
+      // Another process can deactivate the agent, or delete it and register its name again, since
+      // the judgement above: either ending revokes the tokens it finds, so none may follow it.
+      const agent = effectiveType === "agent" ? s.agentRegistry.assertActive(subject) : undefined;
+      if (agent?.id !== judged?.id) throw VaultError.agentNotFound(subject);
+      const token = this.signJwt(payload);
       s.store.insertIssuedToken({
         jti: payload.jti,
         subject,
@@ -9937,9 +10515,16 @@ export class VaultEngine {
         },
         sessionId: this.sessionId ?? undefined,
       });
-    });
-
-    return token;
+      return token;
+    };
+    try {
+      return s.store.transaction(mint);
+    } catch (err) {
+      const detail = options?.rotation === undefined ? {} : rotationDetail(subject, effectiveType);
+      this.refuseAudited(s, AuditEventType.TOKEN_CREATE, err, detail, undefined, {
+        codes: TOKEN_REFUSALS,
+      });
+    }
   }
 
   /**
@@ -9952,24 +10537,27 @@ export class VaultEngine {
    * pruned at the token's expiry (a re-mint delayed past it). A refusal writes
    * a failed `token.create` row `{ subject, principal_type, rotation: true,
    * error }` before the throw, so the rotator stops with its cause on the
-   * trail; `auth token`'s refusals write `{ error }` alone.
+   * trail; `auth token`'s refusals write `{ error }` alone. Answers the
+   * registration it judged, read ahead of the replaced token: one that still
+   * stands at the mint was not deleted in between.
    */
   private assertRotationLive(
     s: UnlockedState,
     subject: string,
     principalType: TokenPrincipalType,
     previousJti: string | undefined,
-  ): void {
-    const detail = { subject, principal_type: principalType, rotation: true };
+  ): AgentRow | undefined {
+    const detail = rotationDetail(subject, principalType);
+    let agent: AgentRow | undefined;
     if (principalType === "agent") {
       try {
-        s.agentRegistry.assertActive(subject);
+        agent = s.agentRegistry.assertActive(subject);
       } catch (err) {
         this.auditDenied(s, AuditEventType.TOKEN_CREATE, err, detail);
         throw err;
       }
     }
-    if (previousJti === undefined) return;
+    if (previousJti === undefined) return agent;
     const previous = s.store.getIssuedToken(previousJti);
     if (
       s.store.isTokenRevoked(previousJti) ||
@@ -9979,6 +10567,7 @@ export class VaultEngine {
       this.auditDenied(s, AuditEventType.TOKEN_CREATE, err, detail);
       throw err;
     }
+    return agent;
   }
 
   /**
@@ -9996,20 +10585,14 @@ export class VaultEngine {
       throw new VaultError(ErrorCode.INVALID_TOKEN, "Token vault_id mismatch");
     }
 
-    if (s.store.isTokenRevoked(payload.jti)) {
-      throw VaultError.tokenRevoked();
-    }
-
-    const now = Math.floor(Date.now() / 1000);
-    if (payload.exp <= now) {
-      throw VaultError.tokenExpired();
-    }
+    assertTokenHolds(s.store, payload.jti, payload.exp * 1000);
 
     return payload;
   }
 
   /**
-   * Whether a token JTI has been revoked.
+   * Whether a token JTI has been revoked. A revocation whose token has expired
+   * counts as none, pruned or not: the expiry refuses that token by itself.
    *
    * The stdio MCP transport verifies its launch token once, at construction —
    * there is no per-request re-verification as on the HTTP transport — so a
@@ -10030,18 +10613,19 @@ export class VaultEngine {
    * write; its failed row records a minted-shape jti alone). `verifyToken` prunes entries
    * whose `expires_at` has passed before it consults them; `createToken`
    * stores `expires_at = exp × 1000` and a token is accepted only while
-   * `exp > ⌊now / 1000⌋`, so a still-valid token's entry is never pruned. A
+   * `exp × 1000 > now`, so a still-valid token's entry is never pruned. A
    * repeat revocation is idempotent; an already-expired token is accepted
    * (its mirror stamps, its entry prunes).
    *
-   * `caller` is attribution only: a token-derived revocation — REST
-   * `DELETE /tokens/:jti`, and the Web UI through it — names its principal on
-   * the `token.revoke` row. The trusted local paths (`harpoc auth revoke`, the
-   * in-process SDK) pass none and keep the NULL principal columns.
+   * `caller` meets the governance assertion and is attribution besides: a
+   * token-derived revocation — REST `DELETE /tokens/:jti`, and the Web UI
+   * through it — names its principal on the `token.revoke` row. The trusted
+   * local paths (`harpoc auth revoke`, the in-process SDK) pass none and keep
+   * the NULL principal columns.
    */
   revokeToken(jti: string, caller?: CallerContext): void {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "revokeToken");
+    this.assertUnscopedGovernanceCaller(s, caller, "revokeToken", AuditEventType.TOKEN_REVOKE);
     const issued = s.store.getIssuedToken(jti);
     if (!issued) {
       const minted = MINTED_JTI.test(jti);
@@ -10057,7 +10641,8 @@ export class VaultEngine {
         caller,
       );
     }
-    s.store.transaction(() => {
+    const refusal = { eventType: AuditEventType.TOKEN_REVOKE, detail: {} };
+    this.writeUnderCaller(s, caller, refusal, () => {
       s.store.insertRevokedToken(jti, issued.expires_at);
       // History mirror; revoked_tokens stays the revocation truth verifyToken
       // consults.
@@ -10085,7 +10670,9 @@ export class VaultEngine {
     caller?: CallerContext,
   ): IssuedToken[] {
     const s = this.assertUnlocked();
-    this.assertUnscopedGovernanceCaller(caller, "listIssuedTokens");
+    this.assertUnscopedGovernanceCaller(s, caller, "listIssuedTokens", AuditEventType.VAULT_READ, {
+      operation: "list_tokens",
+    });
 
     let agentId: string | undefined;
     try {
@@ -10310,6 +10897,9 @@ export class VaultEngine {
     caller?: CallerContext,
   ): Promise<{ enrolled: boolean; enrolledAt?: string }> {
     const s = this.assertUnlocked();
+    this.refuseEndedCaller(s, caller, AuditEventType.VAULT_READ, {
+      operation: "unlock_key_status",
+    });
     const enrolled = s.store.getMeta("wrapped_kek_uk") !== undefined;
     const enrolledAt = enrolled ? s.store.getMeta("unlock_key_enrolled_at") : undefined;
     this.auditVaultRead(s, caller, { operation: "unlock_key_status" });
@@ -10964,13 +11554,18 @@ export class VaultEngine {
     eventType: AuditEventType = AuditEventType.SECRET_READ,
   ): Promise<string> {
     const s = this.assertUnlocked();
+    let secret: Secret;
     try {
-      const secret = await s.secretManager.resolveHandle(handle);
-      return secret.id;
+      secret = await s.secretManager.resolveHandle(handle);
     } catch (err) {
+      this.assertCallKeys(s);
+      this.refuseEndedCaller(s, caller, eventType, { handle });
       this.auditDenied(s, eventType, err, { handle }, undefined, caller);
       throw await this.concealHandleError(s, err, handle, caller);
     }
+    this.assertCallKeys(s);
+    this.refuseEndedCaller(s, caller, eventType, { handle }, secret.id);
+    return secret.id;
   }
 
   // ---------------------------------------------------------------------------
@@ -11165,6 +11760,73 @@ export class VaultEngine {
   }
 
   /**
+   * The caller's step: whether the caller a call was admitted with still holds.
+   * A token is read as the door reads it (`TOKEN_REVOKED`, `TOKEN_EXPIRED`) —
+   * not its registry row, nor its agent's status: a deactivation and a deletion
+   * revoke every live token in their own transaction. A caller the egress proxy
+   * or an agent socket admitted without a token meets the registry gate that
+   * admitted it (`AGENT_NOT_FOUND`, `AGENT_INACTIVE`); any other caller, and
+   * none, passes. Every judgement asks it ahead of its other refusals, and
+   * every transaction a caller's write opens ahead of the write; a value path
+   * asks it again behind its value's wait. It writes no row: outside a
+   * transaction the site does (`refuseEndedCaller`, `judgeCaller`), inside one
+   * the method's `catch`, once it has rolled back.
+   */
+  private assertCallerHolds(s: UnlockedState, caller: CallerContext | undefined): void {
+    if (!caller) return;
+    if (caller.token_id !== undefined) {
+      assertTokenHolds(s.store, caller.token_id, caller.token_expires_at);
+    } else if (isProxySocketCaller(caller) || isAgentSocketCaller(caller)) {
+      s.agentRegistry.assertActive(caller.principal_id);
+    }
+  }
+
+  /** `assertCallerHolds` outside a transaction, its refusal the site's own failed row. */
+  private refuseEndedCaller(
+    s: UnlockedState,
+    caller: CallerContext | undefined,
+    eventType: AuditEventType,
+    detail: Record<string, unknown>,
+    secretId?: string,
+    attribution?: AuditAttribution,
+  ): void {
+    try {
+      this.assertCallerHolds(s, caller);
+    } catch (err) {
+      if (err instanceof VaultError) {
+        this.auditDenied(s, eventType, err, detail, secretId, caller, attribution);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * The transaction of a caller's write in a method without a net of its own:
+   * `assertCallerHolds` its first statement, exact against another process, and
+   * a refusal there one failed row once the write has rolled back.
+   */
+  private writeUnderCaller<T>(
+    s: UnlockedState,
+    caller: CallerContext | undefined,
+    refusal: { eventType: AuditEventType; detail: Record<string, unknown>; secretId?: string },
+    write: () => T,
+  ): T {
+    let holds = false;
+    try {
+      return s.store.transaction(() => {
+        this.assertCallerHolds(s, caller);
+        holds = true;
+        return write();
+      });
+    } catch (err) {
+      if (!holds && err instanceof VaultError) {
+        this.auditDenied(s, refusal.eventType, err, refusal.detail, refusal.secretId, caller);
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Per-secret access-policy enforcement on an already-resolved secret
    * (thesis §4.7). Explicit-grant: a token-derived caller
    * needs a matching, unexpired grant — checked against the caller's
@@ -11197,45 +11859,156 @@ export class VaultEngine {
     handle: string | undefined,
     attribution?: AuditAttribution,
   ): void {
-    if (!caller) return;
+    const refusal = this.grantRefusal(s, secretId, caller, permission, handle);
+    if (refusal === undefined) return;
+    this.refuseCaller(s, refusal, eventType, detail, secretId, caller, attribution);
+  }
+
+  /** `checkResolvedCallerPolicy`'s judgement, its row and its throw left to the site. */
+  private grantRefusal(
+    s: UnlockedState,
+    secretId: string,
+    caller: CallerContext | undefined,
+    permission: Permission,
+    handle: string | undefined,
+  ): CallerRefusal | undefined {
+    if (!caller) return undefined;
     // Since v1.4.1 an admin-scoped user-type token is the operator's proxy —
     // exempt from per-secret rows, still bound by 3-dim token scope upstream.
-    if (isAdminUserCaller(caller)) return;
+    if (isAdminUserCaller(caller)) return undefined;
 
     const held = s.policyEngine.grantedPermissions(secretId, this.callerPrincipals(caller));
-    if (held.has("admin") || held.has(permission)) return;
+    if (held.has("admin") || held.has(permission)) return undefined;
 
+    const concealed = permission !== "admin" && !held.has("read") && !held.has("list");
+    return {
+      answer: concealed
+        ? VaultError.secretNotFound(handle)
+        : VaultError.accessDenied(`Principal lacks '${permission}' permission on this secret`),
+      row: { required_permission: permission, error: ErrorCode.ACCESS_DENIED },
+    };
+  }
+
+  /** A judgement's refusal: its one failed row, then its answer. */
+  private refuseCaller(
+    s: UnlockedState,
+    refusal: CallerRefusal,
+    eventType: AuditEventType,
+    detail: Record<string, unknown>,
+    secretId: string,
+    caller: CallerContext | undefined,
+    attribution?: AuditAttribution,
+  ): never {
     s.auditLogger.log(
       withAttribution(
         {
           eventType,
           secretId,
           ...callerColumns(caller),
-          detail: {
-            ...detail,
-            required_permission: permission,
-            error: ErrorCode.ACCESS_DENIED,
-            ...callerInterfaceDetail(caller),
-          },
+          detail: { ...detail, ...refusal.row, ...callerInterfaceDetail(caller) },
           success: false,
           sessionId: this.sessionId ?? undefined,
         },
         attribution,
       ),
     );
+    throw refusal.answer;
+  }
 
-    if (permission !== "admin" && !held.has("read") && !held.has("list")) {
-      throw VaultError.secretNotFound(handle);
+  /**
+   * The whole judgement of a caller on a secret, its row left to the site: whether
+   * the caller still holds, then the grant. A site that asks both in one breath
+   * asks through here or `judgeCaller`, so that none asks the grant without the
+   * step. Two kinds of site ask them apart: one with a refusal of its own between
+   * the two, and the four whose `catch` ends the secret's MCP connection for a
+   * denied grant, which an ended caller must not reach. `onHolds` runs between the
+   * two: what comes behind it, a refusal or a fault of the read, is the grant's.
+   */
+  private callerRefusal(
+    s: UnlockedState,
+    secretId: string,
+    caller: CallerContext | undefined,
+    permission: Permission,
+    handle: string | undefined,
+    onHolds?: () => void,
+  ): CallerRefusal | undefined {
+    try {
+      this.assertCallerHolds(s, caller);
+    } catch (err) {
+      if (!(err instanceof VaultError)) throw err;
+      return { answer: err, row: { error: err.code } };
     }
-    throw VaultError.accessDenied(`Principal lacks '${permission}' permission on this secret`);
+    onHolds?.();
+    return this.grantRefusal(s, secretId, caller, permission, handle);
+  }
+
+  /** `callerRefusal` with the site's own failed row. */
+  private judgeCaller(
+    s: UnlockedState,
+    secretId: string,
+    caller: CallerContext | undefined,
+    permission: Permission,
+    eventType: AuditEventType,
+    detail: Record<string, unknown>,
+    handle: string | undefined,
+  ): void {
+    const refusal = this.callerRefusal(s, secretId, caller, permission, handle);
+    if (refusal === undefined) return;
+    this.refuseCaller(s, refusal, eventType, detail, secretId, caller);
+  }
+
+  /**
+   * The judgement a use, a bootstrap, a proxied resolve and a signature ask
+   * again behind their value's wait, behind the seal's test, with their own
+   * denial's detail and, through `attribution`, their use's mark. It answers in
+   * the same turn, so that nothing comes between the answer and the act:
+   * `undefined` where the caller may go on, else what to throw, once a denied
+   * grant, or a fault of its read, has ended the secret's MCP connection as at
+   * the first judgement; the caller's own half ends nothing. A fault leaves as it
+   * came: a `VaultError`'s row is written here, since each net takes it as
+   * written, any other's by the net.
+   */
+  private judgeAgain(
+    s: UnlockedState,
+    secretId: string,
+    caller: CallerContext | undefined,
+    detail: Record<string, unknown>,
+    handle: string,
+    attribution: AuditAttribution | undefined,
+  ): Promise<unknown> | undefined {
+    let holds = false;
+    try {
+      const refusal = this.auditedLoad(s, secretId, detail, attribution, () =>
+        this.callerRefusal(s, secretId, caller, "use", handle, () => {
+          holds = true;
+        }),
+      );
+      if (refusal === undefined) return undefined;
+      this.refuseCaller(
+        s,
+        refusal,
+        AuditEventType.SECRET_USE,
+        detail,
+        secretId,
+        caller,
+        attribution,
+      );
+    } catch (err) {
+      if (!holds) return Promise.resolve(err);
+      const ending = isRecordedRefusal(err)
+        ? this.terminateAfterRow(s, secretId, "use_denied", attribution)
+        : s.mcpRegistry.terminate(secretId, "use_denied", attribution);
+      return ending.then(() => err);
+    }
   }
 
   /**
    * The audited resolve every secret-scoped configuration accessor performs,
    * as one call: resolve the handle; audit a failed resolution under
    * the operation's own event type and conceal an ambiguity for a grantless
-   * token caller; then run the per-secret gate — before anything is decrypted,
-   * written, or terminated. Ten callers, byte-identical in behavior — the
+   * token caller; then ask whether the caller still holds — ahead of a failed
+   * resolution's answer too — and run the per-secret gate — before anything is
+   * decrypted, written, or terminated. Ten callers, byte-identical in behavior — the
    * eight secret-scoped configuration accessors, `keptResponseHeaders` and
    * `enforceCallerPolicy`, which adds only the caller-less short-circuit in
    * front of it; the regression net is the `SITES` and `CONCEAL_SITES` tables
@@ -11256,6 +12029,7 @@ export class VaultEngine {
       secret = await s.secretManager.resolveHandle(handle);
     } catch (err) {
       this.assertCallKeys(s);
+      this.refuseEndedCaller(s, caller, eventType, detail);
       this.auditDenied(s, eventType, err, detail, undefined, caller);
       const concealed = await this.concealHandleError(s, err, handle, caller);
       this.assertCallKeys(s);
@@ -11263,7 +12037,7 @@ export class VaultEngine {
     }
     this.assertCallKeys(s);
     resolved?.(secret);
-    this.checkResolvedCallerPolicy(s, secret.id, caller, permission, eventType, detail, handle);
+    this.judgeCaller(s, secret.id, caller, permission, eventType, detail, handle);
     return secret;
   }
 
@@ -11303,7 +12077,9 @@ export class VaultEngine {
    * `assertUnlocked` without the slide: the TTL enforcement and the sealed
    * refusal only. For the agent socket's listings and refusals, which arrive
    * with no token — the consumer directory's mode is all that admits them —
-   * and must not hold a file session open by polling (only a signature slides).
+   * and must not hold a file session open by polling (only a signature slides),
+   * for a running OAuth flow's check, which would by waiting, and for the row of
+   * a flow's end.
    */
   private assertUnlockedWithoutSlide(): UnlockedState {
     // Synchronous TTL enforcement: an engine kept alive past its session
@@ -11411,7 +12187,7 @@ export class VaultEngine {
     }
     for (const use of [...this.openUses]) {
       try {
-        this.sealUse(use);
+        this.endUse(use, VaultError.vaultLocked(), use.detail);
       } catch {
         // Likewise.
       }

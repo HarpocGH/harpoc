@@ -616,6 +616,19 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     expect(serialized).toContain(CC_NAME);
     expect(serialized).toContain(IMPORTED_NAME);
     expect(vault.engine.verifyAuditChain().valid).toBe(true);
+    // The four refused renewals, in the order of test 2, each told once.
+    const refused = { action: "acme_renew", error: ErrorCode.CERT_ACME_FAILED };
+    expect(
+      rows
+        .filter((row) => row.event_type === AuditEventType.CERT_RENEW)
+        .reverse()
+        .map((row) => [row.success, row.secret_id, row.principal_id, row.detail]),
+    ).toStrictEqual([
+      [false, importedSecretId, PRINCIPAL, { ...refused, interface: "rest" }],
+      [false, importedSecretId, "tokenless-stdio", { ...refused, interface: "mcp" }],
+      [false, importedSecretId, null, refused],
+      [false, importedSecretId, PRINCIPAL, { ...refused, interface: "rest" }],
+    ]);
 
     const leaks = NEEDLES.filter((n) => serialized.includes(n.value)).map((n) => n.label);
     expect(leaks).toEqual([]);

@@ -19,8 +19,13 @@ export class ClientCredentialsFlow {
   /**
    * Authenticate via client_credentials grant.
    * POST to token_endpoint with client_id + client_secret.
+   * `beforeRequest` is called in the turn of that POST; what it throws leaves as
+   * thrown, with nothing sent.
    */
-  async authenticate(config: OAuthProviderConfig): Promise<ClientCredentialsResult> {
+  async authenticate(
+    config: OAuthProviderConfig,
+    beforeRequest?: () => void,
+  ): Promise<ClientCredentialsResult> {
     if (!config.client_secret) {
       throw VaultError.oauthFlowFailed("client_secret is required for client_credentials flow");
     }
@@ -40,6 +45,7 @@ export class ClientCredentialsFlow {
     }
 
     const validated = await validateUrl(config.token_endpoint);
+    beforeRequest?.();
 
     let answer: PinnedAnswer;
     try {

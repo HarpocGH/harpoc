@@ -140,6 +140,16 @@ async function addSecret(
 }
 
 const caller = (): CallerContext => agentSocketCaller(CONSUMER);
+const CARRIES_TOKEN_ID: { label: string; caller: () => CallerContext }[] = [
+  {
+    label: "an agent socket caller",
+    caller: () => ({ ...caller(), token_id: "jti-1" }),
+  },
+  {
+    label: "one marked tokenless",
+    caller: () => ({ ...caller(), tokenless: true, token_id: "jti-1" }),
+  },
+];
 const boundTo = (hostKeyBlob: Buffer, sessionId = SESSION): AgentBinding => ({
   hostKeyBlob,
   sessionId,
@@ -421,6 +431,18 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
       ErrorCode.VAULT_LOCKED,
     );
   });
+
+  it.each(CARRIES_TOKEN_ID)(
+    "refuses $label that carries a token's id INVALID_INPUT, unaudited",
+    async ({ caller: carrying }) => {
+      const err = await expectVaultError(
+        () => engine.listAgentSocketIdentities(carrying(), null),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe("listAgentSocketIdentities needs an agent socket's caller");
+      expect(listingRows()).toHaveLength(0);
+    },
+  );
 });
 
 describe("listAgentSocketIdentities — the listing's vault.read row and its bucket", () => {
@@ -1482,6 +1504,18 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       ErrorCode.VAULT_LOCKED,
     );
   });
+
+  it.each(CARRIES_TOKEN_ID)(
+    "refuses $label that carries a token's id INVALID_INPUT, unaudited",
+    async ({ caller: carrying }) => {
+      const err = await expectVaultError(
+        () => engine.signForAgentSocket(carrying(), signRequest(ED_KEY, boundTo(HOST_A))),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe("signForAgentSocket needs an agent socket's caller");
+      expect(secretUseRows(engine)).toHaveLength(0);
+    },
+  );
 });
 
 describe("a secret whose own stored data is faulty is left out of the agent socket's step", () => {

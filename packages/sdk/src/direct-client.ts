@@ -43,6 +43,7 @@ import type {
   VaultClient,
 } from "./client.js";
 import {
+  AuditEventType,
   ENCRYPTED_KEY_IMPORT_REFUSAL,
   HARPOC_VERSION,
   VaultError,
@@ -199,7 +200,11 @@ export class DirectClient implements VaultClient {
   }
 
   async grantPolicy(handle: string, input: GrantPolicyInput): Promise<AccessPolicy> {
-    const secretId = await this.engine.resolveSecretId(handle);
+    const secretId = await this.engine.resolveSecretId(
+      handle,
+      undefined,
+      AuditEventType.POLICY_GRANT,
+    );
     return this.engine.grantPolicy(
       {
         secretId,
@@ -216,7 +221,11 @@ export class DirectClient implements VaultClient {
     // The cross-secret IDOR guard is the engine's, as on the REST path: a
     // policy on another secret refuses exactly like an unknown id, and the
     // membership check needs no caller-less read of its own.
-    const secretId = await this.engine.resolveSecretId(handle);
+    const secretId = await this.engine.resolveSecretId(
+      handle,
+      undefined,
+      AuditEventType.POLICY_REVOKE,
+    );
     this.engine.revokePolicy(policyId, undefined, secretId);
   }
 
@@ -271,7 +280,11 @@ export class DirectClient implements VaultClient {
     handle: string,
     input: SetAgentPermissionsInput,
   ): Promise<SetAgentPermissionsResult> {
-    const secretId = await this.engine.resolveSecretId(handle);
+    const secretId = await this.engine.resolveSecretId(
+      handle,
+      undefined,
+      AuditEventType.POLICY_GRANT,
+    );
     return this.engine.setAgentPermissions(
       name,
       secretId,
@@ -338,7 +351,11 @@ export class DirectClient implements VaultClient {
   }
 
   async refreshOAuthToken(handle: string): Promise<number | null> {
-    const secretId = await this.engine.resolveSecretId(handle);
+    const secretId = await this.engine.resolveSecretId(
+      handle,
+      undefined,
+      AuditEventType.OAUTH_REFRESH,
+    );
     return this.engine.refreshOAuthToken(secretId);
   }
 
@@ -402,7 +419,11 @@ export class DirectClient implements VaultClient {
     if (!parsed.success) {
       throw VaultError.schemaValidation(renderSchemaIssues(parsed.error));
     }
-    const secretId = await this.engine.resolveSecretId(handle);
+    const secretId = await this.engine.resolveSecretId(
+      handle,
+      undefined,
+      AuditEventType.CERT_ISSUE,
+    );
     await this.engine.updateCertificate(
       secretId,
       parsed.data.certificate_pem,
@@ -413,7 +434,11 @@ export class DirectClient implements VaultClient {
   }
 
   async renewCertificate(handle: string): Promise<CertificateStatus> {
-    const secretId = await this.engine.resolveSecretId(handle);
+    const secretId = await this.engine.resolveSecretId(
+      handle,
+      undefined,
+      AuditEventType.CERT_RENEW,
+    );
     const manager = await this.loadCertManager();
     if (this.closed) throw VaultError.invalidInput("DirectClient is closed");
     return manager.renewCertificate(secretId);

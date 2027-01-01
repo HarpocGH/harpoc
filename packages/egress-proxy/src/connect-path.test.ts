@@ -58,7 +58,7 @@ function connectPath(extra: Partial<ConnectPathState> = {}): ReturnType<typeof c
   };
   return createConnectPath({
     engine: { assertProxyConsumer: vi.fn(), proxyBrokersAuthority: vi.fn() },
-    admission: { admit, tunnelled: vi.fn(), bounded },
+    admission: { admit, tunnelled: vi.fn(), ended: vi.fn(), bounded },
     budget: new RefusalBudget(),
     passSpecs: [],
     classical: undefined,

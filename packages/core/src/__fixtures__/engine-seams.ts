@@ -9,7 +9,7 @@ import {
   VaultState,
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-export { handleUseRows, nonReadAuditCount, registerAgents } from "@harpoc/test-utils";
+export { handleUseRows, nonReadAuditCount, registerAgents, slideSettled } from "@harpoc/test-utils";
 import { encrypt } from "../crypto/aes-gcm.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "../injection/mcp-registry.js";
 import type { RenderControl, RenderPlan, RenderRun } from "../injection/sftp-render.js";

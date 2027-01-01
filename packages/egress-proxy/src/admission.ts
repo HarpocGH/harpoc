@@ -25,12 +25,14 @@ const CHALLENGE = 'Bearer realm="harpoc"';
 /** Every 407 offers both schemes, Basic first: curl's and git's `anyauth` answer a Basic challenge only. */
 const PROXY_CHALLENGES: string[] = ['Basic realm="harpoc"', CHALLENGE];
 
-/** The codes of a token `verify` refuses as a credential — its signature, format or payload, a revocation, an expiry; a sealed vault's is none. */
-const CREDENTIAL_CODES: ReadonlySet<ErrorCode> = new Set([
-  ErrorCode.INVALID_TOKEN,
+/** A token's end: `verifyToken`'s refusal at the door and, of a call admitted before it, the engine's. */
+export const TOKEN_ENDS: ReadonlySet<ErrorCode> = new Set([
   ErrorCode.TOKEN_REVOKED,
   ErrorCode.TOKEN_EXPIRED,
 ]);
+
+/** The codes of a token `verify` refuses as a credential — its signature, format or payload, a revocation, an expiry; a sealed vault's is none. */
+const CREDENTIAL_CODES: ReadonlySet<ErrorCode> = new Set([ErrorCode.INVALID_TOKEN, ...TOKEN_ENDS]);
 
 interface TokenAuthenticated {
   token: VaultApiToken;
@@ -96,6 +98,8 @@ export interface Admission {
     connect?: Socket,
   ) => Promise<Authenticated | Refusal>;
   tunnelled: (tunnel: Tunnel) => Authenticated | Refusal;
+  /** The engine's `TOKEN_ENDS` refusal of a request admitted before its token ended, as the next request with that token is refused — outside a tunnel `authenticate`'s answer, inside `tunnel` `verify`'s —, for `bounded` to judge; `undefined` for any other error. */
+  ended: (err: VaultError, tunnel: Tunnel | undefined) => Refusal | undefined;
   /** A refused credential whose code's minute is spent, marked silent and counted; any other refusal as it is. A call that hands a refused credential back unsilenced spends its code's minute and carries the count of its code since its last report as `unreported`, where above 0. */
   bounded: (refusal: Refusal) => Refusal;
 }
@@ -109,7 +113,7 @@ export function createAdmission({
   let lookupReportedAt: number | undefined;
   /** Each uid whose `407` was reported with it — `null` for a lookup that named none — at that report, on `performance.now()`. */
   const untrustedUidReportedAt = new Map<number | null, number>();
-  /** Each refused credential `authenticate` or `verify` made, until `bounded` judges it. */
+  /** Each refused credential `authenticate`, `verify` or `ended` made, until `bounded` judges it. */
   const refusedCredentials = new WeakSet<Refusal>();
   /** Each code of a refused credential at its last report, on `performance.now()`. */
   const credentialReportedAt = new Map<ErrorCode, number>();
@@ -117,12 +121,13 @@ export function createAdmission({
   const credentialUnreported = new Map<ErrorCode, number>();
 
   /**
-   * A credential refused before its caller is admitted — a malformed header,
-   * a token `verify` refuses for one of `CREDENTIAL_CODES` — marked where it
-   * is made; its minute is spent, and a silenced one counted, only where it is
-   * about to be reported (`bounded`), never here: a blind tunnel's re-check
-   * goes through `verify` and reports and counts nothing. The missing
-   * credential's `407`, which carries `INVALID_TOKEN` too, is none.
+   * A credential refused — a malformed header, a token `verify` refuses for
+   * one of `CREDENTIAL_CODES`, one the engine found ended behind its
+   * admission — marked where it is made; its minute is spent, and a silenced
+   * one counted, only where it is about to be reported (`bounded`), never
+   * here: a blind tunnel's re-check goes through `verify` and reports and
+   * counts nothing. The missing credential's `407`, which carries
+   * `INVALID_TOKEN` too, is none.
    */
   function credentialRefused(refusal: Refusal): Refusal {
     refusedCredentials.add(refusal);
@@ -143,6 +148,30 @@ export function createAdmission({
     }
     credentialUnreported.set(code, unreported + 1);
     return { ...refusal, silent: true };
+  }
+
+  function tokenRefused(err: VaultError): Refusal {
+    const status = statusOf(err);
+    const refusal: Refusal = {
+      status,
+      error: err,
+      ...(status === 401 ? { headers: { "www-authenticate": CHALLENGE } } : {}),
+    };
+    return CREDENTIAL_CODES.has(err.code) ? credentialRefused(refusal) : refusal;
+  }
+
+  function outsideTunnel(refusal: Refusal): Refusal {
+    if (refusal.error.code !== ErrorCode.TOKEN_EXPIRED) return refusal;
+    return credentialRefused({
+      status: 407,
+      error: refusal.error,
+      headers: { "proxy-authenticate": PROXY_CHALLENGES },
+    });
+  }
+
+  function ended(err: VaultError, tunnel: Tunnel | undefined): Refusal | undefined {
+    if (!TOKEN_ENDS.has(err.code)) return undefined;
+    return tunnel === undefined ? outsideTunnel(tokenRefused(err)) : tokenRefused(err);
   }
 
   /**
@@ -167,14 +196,7 @@ export function createAdmission({
       });
     }
     const verified = verify(raw, peerOf(req));
-    if ("error" in verified && verified.error.code === ErrorCode.TOKEN_EXPIRED) {
-      return credentialRefused({
-        status: 407,
-        error: verified.error,
-        headers: { "proxy-authenticate": PROXY_CHALLENGES },
-      });
-    }
-    return verified;
+    return "error" in verified ? outsideTunnel(verified) : verified;
   }
 
   function verify(raw: string, peer: string | undefined): TokenAuthenticated | Refusal {
@@ -183,13 +205,7 @@ export function createAdmission({
       token = engine.verifyToken(raw);
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
-      const status = statusOf(err);
-      const refusal: Refusal = {
-        status,
-        error: err,
-        ...(status === 401 ? { headers: { "www-authenticate": CHALLENGE } } : {}),
-      };
-      return CREDENTIAL_CODES.has(err.code) ? credentialRefused(refusal) : refusal;
+      return tokenRefused(err);
     }
     return { token, caller: callerFromToken(token, "proxy", peer), raw };
   }
@@ -287,5 +303,5 @@ export function createAdmission({
     return tunnel.token === undefined ? served(tunnel.trusted) : verify(tunnel.token, tunnel.peer);
   }
 
-  return { admit, tunnelled, bounded };
+  return { admit, tunnelled, ended, bounded };
 }

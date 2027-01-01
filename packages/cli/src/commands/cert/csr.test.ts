@@ -396,6 +396,8 @@ describe("cert csr", () => {
     expect(mockEngine.importCertificate.mock.calls[0]?.[4]).toEqual({
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       interface: "cli",
     });
   });

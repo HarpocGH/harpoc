@@ -35,6 +35,7 @@ import {
   refuseSessionKeyProtector,
   sealAtNextCall,
   seedLiveStdioEntry,
+  slideSettled,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
 import { deferred, internals } from "./__fixtures__/render-suite.js";
@@ -232,10 +233,6 @@ function lockRowsOf(sessionId: string): number {
 
 const sessionIdOf = (engine: VaultEngine): string =>
   internals<{ sessionId: string }>(engine).sessionId;
-
-/** Settles once the engine's session slide in flight, if any, has (test seam — private method). */
-const slideSettled = (engine: VaultEngine): Promise<void> =>
-  internals<{ settleSessionSlide(): Promise<void> }>(engine).settleSessionSlide();
 
 /** Another process's slide of the session file, to the clock's now plus the default TTL; answers the file's bytes. */
 async function slideElsewhere(): Promise<Buffer> {

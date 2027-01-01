@@ -290,6 +290,22 @@ describe("the refusal budget — checked after authentication, charged by every 
       },
     ],
     [
+      "a TOKEN_REVOKED from resolveForProxy, its token ended behind the admission",
+      401,
+      () => {
+        double.resolveForProxy.mockRejectedValueOnce(VaultError.tokenRevoked());
+        return brokered();
+      },
+    ],
+    [
+      "a TOKEN_EXPIRED from resolveForProxy, its token ended behind the admission",
+      407,
+      () => {
+        double.resolveForProxy.mockRejectedValueOnce(VaultError.tokenExpired());
+        return brokered();
+      },
+    ],
+    [
       "a 502 after the lease",
       502,
       () => send(`/127.0.0.1:${dead}/x`, { authorization: "Bearer harpoc:gh-pat" }),

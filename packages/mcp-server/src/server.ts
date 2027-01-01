@@ -139,9 +139,10 @@ function resolveScopeGuard(options: CreateMcpServerOptions, rateLimiter: RateLim
         subject: token.sub,
       });
     }
-    // Revocation is re-consulted per call: this token is verified once, here,
-    // and the server it launches can outlive the operator's decision to revoke
-    // it. The HTTP transport re-verifies per request and needs no hook.
+    // The guard asks again at each call, on both transports, though the engine
+    // judges the caller behind it: the server outlives the verification above,
+    // the guard's refusal is the door's and leaves no row, and a call that
+    // reaches no engine method meets no other judgement.
     const guard = new ScopeGuard(
       token,
       accessInterface,

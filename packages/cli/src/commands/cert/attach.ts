@@ -74,14 +74,13 @@ export function registerCertAttachCommand(cert: Command): void {
             AuditEventType.CERT_ISSUE,
           );
 
-          await engine.updateCertificate(
+          const status = await engine.updateCertificate(
             secretId,
             certificatePem,
             chainPem,
             { renewed: false, handle },
             resolved?.caller,
           );
-          const status = engine.getCertificateStatus(secretId, resolved?.caller, handle);
 
           if (options.json) {
             printJson(status);

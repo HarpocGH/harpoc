@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "@harpoc/rest-api";
 import { createMcpServer } from "@harpoc/mcp-server";
+import { DirectClient } from "@harpoc/sdk";
 import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import { CERT_PEM } from "./helpers/cert-fixtures.js";
 import { callTool } from "./helpers/mcp-helpers.js";
-import { silenceAuditLines } from "@harpoc/test-utils";
+import { expectVaultError, silenceAuditLines } from "@harpoc/test-utils";
 
 silenceAuditLines();
 
@@ -110,4 +112,68 @@ describe("unknown-handle probes write an attributed denial row", () => {
       await mcp.close();
     }
   });
+
+  const NOPE = "secret://nope";
+  const AGENT_GRANT = {
+    principal_type: "agent" as const,
+    principal_id: "prober",
+    permissions: ["read" as const],
+  };
+  const CALLS: {
+    method: string;
+    eventType: AuditEventType;
+    call: (client: DirectClient) => Promise<unknown>;
+  }[] = [
+    {
+      method: "grantPolicy",
+      eventType: AuditEventType.POLICY_GRANT,
+      call: (client) => client.grantPolicy(NOPE, AGENT_GRANT),
+    },
+    {
+      method: "revokePolicy",
+      eventType: AuditEventType.POLICY_REVOKE,
+      call: (client) => client.revokePolicy(NOPE, "no-policy"),
+    },
+    {
+      method: "setAgentPermissions",
+      eventType: AuditEventType.POLICY_GRANT,
+      call: (client) => client.setAgentPermissions("prober", NOPE, { permissions: ["read"] }),
+    },
+    {
+      method: "refreshOAuthToken",
+      eventType: AuditEventType.OAUTH_REFRESH,
+      call: (client) => client.refreshOAuthToken(NOPE),
+    },
+    {
+      method: "attachCertificate",
+      eventType: AuditEventType.CERT_ISSUE,
+      call: (client) => client.attachCertificate(NOPE, { certificate_pem: CERT_PEM }),
+    },
+    {
+      method: "renewCertificate",
+      eventType: AuditEventType.CERT_RENEW,
+      call: (client) => client.renewCertificate(NOPE),
+    },
+  ];
+
+  it.each(CALLS)(
+    "SDK DirectClient.$method on an unknown name: one $eventType denial of the trusted path, and no read",
+    async ({ eventType, call }) => {
+      const last = vault.engine.queryAudit({ limit: 1 })[0]?.id as number;
+
+      await expectVaultError(
+        () => call(new DirectClient(vault.engine)),
+        ErrorCode.SECRET_NOT_FOUND,
+      );
+
+      expect(
+        vault.engine
+          .queryAudit({ excludeEventType: AuditEventType.VAULT_READ })
+          .filter(({ id }) => id > last)
+          .map((row) => [row.event_type, row.success, row.principal_id, row.detail]),
+      ).toStrictEqual([
+        [eventType, false, null, { handle: NOPE, error: ErrorCode.SECRET_NOT_FOUND }],
+      ]);
+    },
+  );
 });

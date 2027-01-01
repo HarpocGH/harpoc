@@ -353,8 +353,23 @@ function makeEngine() {
         chainPem?: string,
         opts?: { renewed?: boolean; handle?: string; rekey?: Rekey },
         caller?: CallerContext,
+      ) => Promise<CertificateStatus>
+    >(async () => STATUS),
+    assertCertificateImportable: vi.fn<
+      (
+        options: { name: string; project?: string; renewBeforeDays?: number },
+        caller?: CallerContext,
       ) => Promise<void>
     >(async () => undefined),
+    assertCertificateUpdatable: vi.fn<
+      (
+        secretId: string,
+        options: { rekey?: boolean },
+        caller?: CallerContext,
+        handle?: string,
+      ) => Promise<void>
+    >(async () => undefined),
+    auditCertificateFailure: vi.fn<CertificateEngine["auditCertificateFailure"]>(() => undefined),
     getCertificatePem: vi.fn<
       (secretId: string, caller?: CallerContext, handle?: string) => CertificateMaterial
     >(() => ({ certificatePem: null, chainPem: null, csrPem: null, pqKeyExchange: false })),
@@ -368,6 +383,14 @@ function makeEngine() {
 }
 
 type EngineMock = ReturnType<typeof makeEngine>;
+
+/** Every engine method called, each once per call, in the order of the calls. */
+function callsOf(engine: EngineMock): string[] {
+  return Object.entries(engine)
+    .flatMap(([name, { mock }]) => mock.invocationCallOrder.map((at) => ({ name, at })))
+    .sort((a, b) => a.at - b.at)
+    .map(({ name }) => name);
+}
 
 function managerFor(engine: EngineMock, options?: ConstructorParameters<typeof CertManager>[1]) {
   return new CertManager(engine as unknown as CertificateEngine, options);
@@ -718,6 +741,41 @@ describe("CertManager", () => {
       // The closing status read stays on the trusted path: a caller there
       // would be a policy gate, not attribution (see issueWithAcme).
       expect(engine.getCertificateStatus).toHaveBeenCalledWith(SECRET_ID);
+    });
+
+    it("asks the engine whether the import can land, ahead of the key, the client and every other call", async () => {
+      engine.assertCertificateImportable.mockImplementationOnce(async () => {
+        expect(generateCertKeyPair).toHaveBeenCalledTimes(0);
+        expect(scenario.instances).toHaveLength(0);
+      });
+
+      await manager.issueWithAcme("web", {
+        ...issueOptions,
+        algorithm: "ec",
+        project: "site",
+        renewBeforeDays: 14,
+        caller: CALLER,
+      });
+
+      expect(engine.assertCertificateImportable.mock.calls).toEqual([
+        [{ name: "web", project: "site", renewBeforeDays: 14 }, CALLER],
+      ]);
+      expect(callsOf(engine)).toEqual([
+        "assertCertificateImportable",
+        "importCertificate",
+        "getCertificateStatus",
+      ]);
+    });
+
+    it("passes the engine's refusal on as it came, no key made and no client built", async () => {
+      const refusal = VaultError.duplicateSecret("web");
+      engine.assertCertificateImportable.mockRejectedValueOnce(refusal);
+
+      await expect(manager.issueWithAcme("web", issueOptions)).rejects.toBe(refusal);
+
+      expect(generateCertKeyPair).toHaveBeenCalledTimes(0);
+      expect(scenario.instances).toHaveLength(0);
+      expect(callsOf(engine)).toEqual(["assertCertificateImportable"]);
     });
 
     it("attributes the stored ACME account to the issuing caller", async () => {
@@ -1201,6 +1259,7 @@ describe("CertManager", () => {
           manager.issueWithAcme("web", { ...issueOptions, httpPort, algorithm: "ec" }),
         ).rejects.toThrow(acmeFailed);
         expect(scenario.instances).toHaveLength(0);
+        expect(callsOf(engine)).toEqual([]);
       }
     });
 
@@ -1241,6 +1300,168 @@ describe("CertManager", () => {
     });
     scenario.chainPem = RENEWED_BUNDLE;
   }
+
+  describe("the row of an order that ends ahead of its write", () => {
+    const ORDERS: {
+      operation: string;
+      recorded: Parameters<CertificateEngine["auditCertificateFailure"]>[0];
+      reads: string[];
+      run: (at: CertManager) => Promise<unknown>;
+    }[] = [
+      {
+        operation: "an issuance",
+        recorded: { kind: "issue", name: "web", project: "site" },
+        reads: ["assertCertificateImportable"],
+        run: (at) =>
+          at.issueWithAcme("web", {
+            domains: ["fixture.example.com"],
+            email: "ops@example.com",
+            algorithm: "ec",
+            project: "site",
+            caller: CALLER,
+          }),
+      },
+      {
+        operation: "a renewal",
+        recorded: { kind: "renew", secretId: SECRET_ID },
+        reads: ["assertCertificateUpdatable", "getAcmeAccount", "getCertificatePem"],
+        run: (at) => at.renewCertificate(SECRET_ID, { caller: CALLER, handle: HANDLE }),
+      },
+      {
+        operation: "a re-key",
+        recorded: { kind: "rekey", secretId: SECRET_ID },
+        reads: ["assertCertificateUpdatable", "getAcmeAccount", "getCertificatePem"],
+        run: (at) =>
+          at.rekeyCertificate(SECRET_ID, {
+            caller: CALLER,
+            handle: HANDLE,
+            email: "ops@example.com",
+            algorithm: "ec",
+          }),
+      },
+    ];
+
+    it.each(
+      ORDERS.flatMap((order) => [
+        { ...order, error: "a VaultError", thrown: VaultError.certAcmeFailed("no order") },
+        { ...order, error: "an error of another make", thrown: new Error("no order") },
+      ]),
+    )(
+      "$operation that ends with $error is handed to the engine once, behind its reads and under its caller, and answers that error itself",
+      async ({ recorded, reads, run, thrown }) => {
+        primeRenewal();
+        scenario.orderError = thrown;
+
+        await expect(run(manager)).rejects.toBe(thrown);
+
+        expect(engine.auditCertificateFailure.mock.calls).toEqual([[recorded, thrown, CALLER]]);
+        expect(engine.auditCertificateFailure.mock.calls[0]?.[1]).toBe(thrown);
+        expect(callsOf(engine)).toEqual([...reads, "auditCertificateFailure"]);
+      },
+    );
+
+    it.each(ORDERS.filter(({ recorded }) => recorded.kind !== "issue"))(
+      "$operation without a stored account is handed to the engine behind that read, and reads no further",
+      async ({ recorded, run }) => {
+        const err = await expectVaultError(() => run(manager), ErrorCode.CERT_ACME_FAILED);
+
+        expect(engine.auditCertificateFailure.mock.calls).toEqual([[recorded, err, CALLER]]);
+        expect(callsOf(engine)).toEqual([
+          "assertCertificateUpdatable",
+          "getAcmeAccount",
+          "auditCertificateFailure",
+        ]);
+      },
+    );
+
+    it.each(ORDERS)(
+      "$operation: a vault sealed by then leaves the order's own error standing",
+      async ({ run }) => {
+        primeRenewal();
+        const refusal = VaultError.certAcmeFailed("no order");
+        scenario.orderError = refusal;
+        engine.auditCertificateFailure.mockImplementation(() => {
+          throw VaultError.vaultLocked();
+        });
+
+        await expect(run(manager)).rejects.toBe(refusal);
+
+        expect(engine.auditCertificateFailure).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(
+      ORDERS.flatMap((order) => [
+        {
+          ...order,
+          fault: "another refusal of the engine's",
+          fail: (): unknown => {
+            const unwritten = VaultError.internalError("the audit write failed unexpectedly");
+            engine.auditCertificateFailure.mockImplementation(() => {
+              throw unwritten;
+            });
+            return unwritten;
+          },
+        },
+        {
+          ...order,
+          fault: "a raw error with the seal's code",
+          fail: (): unknown => {
+            const raw = Object.assign(new Error("raw"), { code: ErrorCode.VAULT_LOCKED });
+            engine.auditCertificateFailure.mockImplementation(() => {
+              throw raw;
+            });
+            return raw;
+          },
+        },
+        {
+          ...order,
+          fault: "a missing member's TypeError",
+          fail: (): unknown => {
+            Reflect.deleteProperty(engine, "auditCertificateFailure");
+            return expect.any(TypeError);
+          },
+        },
+      ]),
+    )("$operation: $fault answers in place of the order's error", async ({ run, fail }) => {
+      primeRenewal();
+      scenario.orderError = VaultError.certAcmeFailed("no order");
+      const answer = fail();
+
+      const thrown: unknown = await run(manager).catch((err: unknown) => err);
+
+      expect(thrown).toEqual(answer);
+      expect(thrown).not.toBe(scenario.orderError);
+    });
+
+    it.each(
+      ORDERS.flatMap((order) =>
+        (order.recorded.kind === "issue"
+          ? (["assertCertificateImportable", "importCertificate", "getCertificateStatus"] as const)
+          : ([
+              "assertCertificateUpdatable",
+              "getAcmeAccount",
+              "getCertificatePem",
+              "updateCertificate",
+            ] as const)
+        ).map((member) => ({ ...order, member })),
+      ),
+    )(
+      "$operation that the engine refuses at $member is handed to it by nobody",
+      async ({ member, run }) => {
+        primeRenewal();
+        const refusal = VaultError.accessDenied("refused");
+        engine[member].mockImplementation(() => {
+          throw refusal;
+        });
+
+        await expect(run(manager)).rejects.toBe(refusal);
+
+        expect(engine[member]).toHaveBeenCalledTimes(1);
+        expect(engine.auditCertificateFailure).toHaveBeenCalledTimes(0);
+      },
+    );
+  });
 
   describe("the requirement of a post-quantum key exchange", () => {
     const contact = { email: "ops@example.com" };
@@ -1531,6 +1752,53 @@ describe("CertManager", () => {
       expect(status).toEqual(STATUS);
     });
 
+    it.each([
+      {
+        operation: "a renewal",
+        options: {},
+        run: (refusing: CertManager) =>
+          refusing.renewCertificate(SECRET_ID, { caller: CALLER, handle: HANDLE }),
+      },
+      {
+        operation: "a re-key",
+        options: { rekey: true },
+        run: (refusing: CertManager) =>
+          refusing.rekeyCertificate(SECRET_ID, {
+            caller: CALLER,
+            handle: HANDLE,
+            email: "ops@example.com",
+          }),
+      },
+    ])(
+      "$operation asks the engine whether the update can land ahead of every read, and answers the write",
+      async ({ options, run }) => {
+        primeRenewal();
+
+        await run(manager);
+
+        expect(engine.assertCertificateUpdatable.mock.calls).toEqual([
+          [SECRET_ID, options, CALLER, HANDLE],
+        ]);
+        expect(callsOf(engine)).toEqual([
+          "assertCertificateUpdatable",
+          "getAcmeAccount",
+          "getCertificatePem",
+          "updateCertificate",
+        ]);
+
+        engine = makeEngine();
+        primeRenewal();
+        scenario.instances.length = 0;
+        const refusal = VaultError.secretRevoked();
+        engine.assertCertificateUpdatable.mockRejectedValueOnce(refusal);
+
+        await expect(run(managerFor(engine))).rejects.toBe(refusal);
+
+        expect(callsOf(engine)).toEqual(["assertCertificateUpdatable"]);
+        expect(scenario.instances).toHaveLength(0);
+      },
+    );
+
     it("restores the stored account instead of registering a new one", async () => {
       primeRenewal();
 
@@ -1777,7 +2045,7 @@ describe("CertManager", () => {
         { renewed: true },
         CALLER,
       );
-      expect(engine.getCertificateStatus).toHaveBeenCalledWith(SECRET_ID, CALLER, undefined);
+      expect(engine.getCertificateStatus).toHaveBeenCalledTimes(0);
     });
 
     it("threads the handle into every engine read and the write", async () => {
@@ -1797,7 +2065,7 @@ describe("CertManager", () => {
         expect.objectContaining({ renewed: true, handle: "secret://web" }),
         CALLER,
       );
-      expect(engine.getCertificateStatus).toHaveBeenCalledWith(SECRET_ID, CALLER, "secret://web");
+      expect(engine.getCertificateStatus).toHaveBeenCalledTimes(0);
     });
 
     it("passes no caller on the trusted local path", async () => {
@@ -1822,7 +2090,7 @@ describe("CertManager", () => {
       await expect(manager.renewCertificate(SECRET_ID, { httpPort: 70_000 })).rejects.toThrow(
         acmeFailed,
       );
-      expect(engine.getAcmeAccount).toHaveBeenCalledTimes(0);
+      expect(callsOf(engine)).toEqual([]);
       expect(scenario.instances).toHaveLength(0);
     });
 
@@ -2116,7 +2384,7 @@ describe("CertManager", () => {
       const { args } = rekeyed();
       expect(args[3]).toMatchObject({ renewed: true, handle });
       expect(args[4]).toBe(CALLER);
-      expect(engine.getCertificateStatus).toHaveBeenCalledWith(SECRET_ID, CALLER, handle);
+      expect(engine.getCertificateStatus).toHaveBeenCalledTimes(0);
     });
 
     it.each([

@@ -407,6 +407,16 @@ export type ProxyTrustedBy = "socket" | "uid";
 export interface CallerContext {
   principal_type: TokenPrincipalType;
   principal_id: string;
+  /**
+   * Set only by callerFromToken: the token's `jti`. A caller without it stands
+   * for no token. Never written to a row, a text or an error.
+   */
+  token_id?: string;
+  /**
+   * Set only by callerFromToken, beside `token_id`: the token's expiry in
+   * milliseconds, where its `exp` claim is in seconds.
+   */
+  token_expires_at?: number;
   /** Token project claim; derives an additional (project, <claim>) principal. */
   project?: string;
   /**

@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicy, McpAction, McpServerConfig } from "@harpoc/shared";
 import { ErrorCode, MAX_MCP_RESULT_BYTES, recordOf } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { POLICY, SECRET, STDIO_CONFIG, mcpAction } from "./__fixtures__/mcp-downstream.js";
+import {
+  POLICY,
+  SECRET,
+  STDIO_CONFIG,
+  mcpAction,
+  payloadPidOf,
+} from "./__fixtures__/mcp-downstream.js";
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
@@ -111,24 +117,23 @@ describe("McpInjector — validation", () => {
         run(mcpAction("echo"), { policy: { ...POLICY, command_allowlist: [] } }),
       ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
 
-      // Control: the refusal is the policy's, not a dead connection's — the
-      // same live server still answers when the allowlist permits it.
+      // The refused target took the connection with it: a call the allowlist
+      // permits again is served by a server of its own.
+      expect(registry.get("secret-1") === undefined).toBe(true);
       const after = await run(mcpAction("pid"));
-      expect(after.content).toEqual(before.content);
+      expect(payloadPidOf(after)).toBeGreaterThan(0);
+      expect(payloadPidOf(after)).not.toBe(payloadPidOf(before));
     });
 
     it("the check is not skipped for a server that answered a moment ago", async () => {
       await run(mcpAction("echo"));
-      const live = registry.get("secret-1");
-      expect(live).toBeDefined();
+      expect(registry.get("secret-1") === undefined).toBe(false);
 
       await expect(
         run(mcpAction("echo"), { policy: { ...POLICY, command_allowlist: ["/usr/bin/other"] } }),
       ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
 
-      // The connection was not torn down by the refusal — it is the *call*
-      // that is refused, so the next permitted call still reuses it.
-      expect(Object.is(registry.get("secret-1"), live)).toBe(true);
+      expect(registry.get("secret-1") === undefined).toBe(true);
     });
   });
 });

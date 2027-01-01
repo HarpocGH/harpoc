@@ -1247,8 +1247,8 @@ describe("the lanes of the capped packages", () => {
     expect(workers.map((w) => w.small)).toEqual([1, 1, 1]);
   });
 
-  it("core's wide lane is capped at 12 as the lesser of that and vitest's default, so a machine with fewer processors keeps its default width, and the cap is not in the Argon2 lane", () => {
-    const cap = "maxWorkers: Math.min(12, Math.max(availableParallelism() - 1, 1)),";
+  it("core's wide lane is capped at 6 as the lesser of that and vitest's default, so a machine with fewer processors keeps its default width, and the cap is not in the Argon2 lane", () => {
+    const cap = "maxWorkers: Math.min(6, Math.max(availableParallelism() - 1, 1)),";
     const config = stripSource(packageText("core", "vitest.config.ts")).uncommented;
     const widths = (text: string): string[] =>
       text

@@ -132,7 +132,8 @@ export function registerCertIssueCommand(cert: Command): void {
         // Everything below is range-checked before the vault opens (the
         // `secret set` lesson, as in `cert import`/`cert csr`): an operator
         // typo must not cost a key-pair generation, an ACME account or a
-        // rate-limited order.
+        // rate-limited order. The name and the project the open vault judges,
+        // ahead of all three too, since it alone knows a taken one.
         const domains = parseDomains(options.domains);
         const email = parseContactEmail(options.email);
         assertDnsOption(options);

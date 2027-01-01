@@ -1,5 +1,6 @@
 import { createPrivateKey } from "node:crypto";
 import {
+  ErrorCode,
   keyAlgorithmLabel,
   publicKeyDescriptorOf,
   requestPemBody,
@@ -65,12 +66,17 @@ const DIRECTORY_BY_ACCOUNT_ORIGIN = new Map<string, string>([
  */
 export type CertificateEngine = Pick<
   VaultEngine,
+  | "assertCertificateImportable"
   | "importCertificate"
+  | "assertCertificateUpdatable"
   | "updateCertificate"
+  | "auditCertificateFailure"
   | "getCertificatePem"
   | "getCertificateStatus"
   | "getAcmeAccount"
 >;
+
+type CertificateOperation = Parameters<CertificateEngine["auditCertificateFailure"]>[0];
 
 export interface CertManagerOptions {
   /**
@@ -83,11 +89,12 @@ export interface CertManagerOptions {
 }
 
 /**
- * `caller` on the three creation inputs is attribution only, the same contract
- * `RenewOptions.caller` carries for renewal and `createSecret` carries for every
- * other create: `create` is not grantable per secret, so token scope governs
- * the call, but the audit rows must still name the principal that made it.
- * Omitting it is the trusted local path.
+ * `caller` on the three creation inputs is asked whether it still holds and is
+ * attribution besides, the contract `createSecret` carries for every other
+ * create: `create` is not grantable per secret, so token scope governs the
+ * call, but one whose token has ended by now is refused, and the audit rows
+ * must name the principal that made it. `RenewOptions.caller` needs its grants
+ * on the secret too. Omitting it is the trusted local path.
  */
 export interface ImportCertificateInput {
   privateKeyPem: string;
@@ -148,8 +155,8 @@ export interface RenewOptions {
   caller?: CallerContext;
   /**
    * The handle the interface resolved `secretId` from. Threaded into every
-   * engine read and the write so a policy refusal names it exactly as an
-   * unknown handle would.
+   * engine call that judges the caller, so a policy refusal names it exactly as
+   * an unknown handle would.
    */
   handle?: string;
 }
@@ -197,6 +204,11 @@ interface NewIssuance {
   chainPem: string | undefined;
   acmeAccountJson: string;
   accountKeyAlgorithm: string;
+}
+
+interface StoredAccount {
+  privateKeyPem: string;
+  accountUrl: string;
 }
 
 interface TokenChallenge extends AcmeChallenge {
@@ -282,6 +294,10 @@ export class CertManager {
    * expiring during a long order, leaves either a complete ACME-issued
    * certificate or nothing — never a certificate the renewal daemon can no
    * longer re-order.
+   *
+   * The engine is asked ahead of the CA whether that import can land, since a
+   * refusal behind the order loses the certificate the CA has issued. What ends
+   * while the order is held still loses it: a name taken meanwhile, a token.
    */
   async issueWithAcme(name: string, options: IssueOptions): Promise<IssuedCertificate> {
     const [commonName] = options.domains;
@@ -291,13 +307,22 @@ export class CertManager {
     assertCommonName(commonName);
     assertSans(options.domains);
     assertNewAccountOptions(options);
+    await this.engine.assertCertificateImportable(
+      { name, project: options.project, renewBeforeDays: options.renewBeforeDays },
+      options.caller,
+    );
 
-    const { privateKeyPem, accountKeyAlgorithm, ...issued } = await this.issueOnNewAccount(
-      this.directoryUrl ??
-        (options.staging === true ? LETS_ENCRYPT_STAGING : LETS_ENCRYPT_PRODUCTION),
-      commonName,
-      options.domains,
-      options,
+    const { privateKeyPem, accountKeyAlgorithm, ...issued } = await this.recorded(
+      { kind: "issue", name, project: options.project },
+      options.caller,
+      () =>
+        this.issueOnNewAccount(
+          this.directoryUrl ??
+            (options.staging === true ? LETS_ENCRYPT_STAGING : LETS_ENCRYPT_PRODUCTION),
+          commonName,
+          options.domains,
+          options,
+        ),
     );
     const { handle, secretId } = await this.engine.importCertificate(
       name,
@@ -332,18 +357,133 @@ export class CertManager {
    * that is not valid and offers no http-01 challenge is refused rather than
    * half-attempted — only http-01 can be solved without an operator.
    *
-   * `options.caller` threads a token-derived identity into every engine read
-   * and the write, so per-secret access policies apply; omitting it is the
-   * trusted local path the scheduler uses.
+   * `options.caller` threads a token-derived identity into every engine call,
+   * so per-secret access policies apply; omitting it is the trusted local path
+   * the scheduler uses. The engine judges the update ahead of the CA, as it
+   * judges an issuance's import, and again behind it.
    */
   async renewCertificate(secretId: string, options?: RenewOptions): Promise<CertificateStatus> {
     assertHttpPort(options?.httpPort);
     const caller = options?.caller;
     const handle = options?.handle;
+    await this.engine.assertCertificateUpdatable(secretId, {}, caller, handle);
 
-    const account = await this.storedAccount(secretId, caller, handle);
+    const operation: CertificateOperation = { kind: "renew", secretId };
+    const account = await this.storedAccount(operation, caller, handle);
 
     const material = this.engine.getCertificatePem(secretId, caller, handle);
+    const { leaf, chain } = await this.recorded(operation, caller, () =>
+      this.renewOnStoredAccount(account, material, options?.httpPort),
+    );
+    return this.engine.updateCertificate(
+      secretId,
+      leaf,
+      chain ?? undefined,
+      { renewed: true, handle },
+      caller,
+    );
+  }
+
+  /**
+   * Renew an ACME-issued certificate on a new key: a new request for the names
+   * the stored certificate holds and a new account at the stored account's CA,
+   * the four replaced in the engine's one transaction. The new account holds no
+   * authorization, so every name is validated again, over http-01 or, with
+   * `dns01`, over dns-01. Never the scheduler's: it needs a contact address and
+   * the operator's word.
+   *
+   * The certificate and the account it replaces stay valid at the CA, which is
+   * told of neither.
+   */
+  async rekeyCertificate(secretId: string, options: RekeyOptions): Promise<RekeyedCertificate> {
+    assertNewAccountOptions(options);
+    const { caller, handle } = options;
+    await this.engine.assertCertificateUpdatable(secretId, { rekey: true }, caller, handle);
+
+    const operation: CertificateOperation = { kind: "rekey", secretId };
+    const { accountUrl } = await this.storedAccount(operation, caller, handle);
+    const { certificatePem: replaced, pqKeyExchange } = this.engine.getCertificatePem(
+      secretId,
+      caller,
+      handle,
+    );
+    const { privateKeyPem, csrPem, acmeAccountJson, ...issued } = await this.recorded(
+      operation,
+      caller,
+      () => {
+        const { subject, sans } = certificateToRenew(replaced);
+        const commonName = commonNameAmong(sans, subject);
+        assertCommonName(commonName);
+        return this.issueOnNewAccount(
+          this.directoryUrl ?? directoryForAccount(accountUrl),
+          commonName,
+          sans,
+          { ...options, pqKeyExchange: pqKeyExchange || asksPqKeyExchange(options) },
+        );
+      },
+    );
+    const status = await this.engine.updateCertificate(
+      secretId,
+      issued.certificatePem,
+      issued.chainPem,
+      { renewed: true, handle, rekey: { privateKeyPem, csrPem, acmeAccountJson } },
+      caller,
+    );
+
+    return { status, accountKeyAlgorithm: issued.accountKeyAlgorithm };
+  }
+
+  getCertificateInfo(secretId: string, caller?: CallerContext): CertificateStatus {
+    return this.engine.getCertificateStatus(secretId, caller);
+  }
+
+  /**
+   * Run a step of the manager's own between the engine's check and its write,
+   * and hand its error to the engine, which has no row of it. Told by the place
+   * alone, since a code does not say who refused: call nothing of the engine
+   * inside, whose refusals have their rows.
+   *
+   * Where the vault has sealed, the error stands without a row; whatever else
+   * keeps the row from being written answers in its place, an engine without
+   * the method included.
+   */
+  private async recorded<T>(
+    operation: CertificateOperation,
+    caller: CallerContext | undefined,
+    step: () => T | Promise<T>,
+  ): Promise<T> {
+    try {
+      return await step();
+    } catch (err) {
+      try {
+        this.engine.auditCertificateFailure(operation, err, caller);
+      } catch (unwritten) {
+        const sealed = unwritten instanceof VaultError && unwritten.code === ErrorCode.VAULT_LOCKED;
+        if (!sealed) throw unwritten;
+      }
+      throw err;
+    }
+  }
+
+  private async storedAccount(
+    operation: Exclude<CertificateOperation, { kind: "issue" }>,
+    caller: CallerContext | undefined,
+    handle: string | undefined,
+  ): Promise<StoredAccount> {
+    const stored = await this.engine.getAcmeAccount(operation.secretId, caller, handle);
+    return this.recorded(operation, caller, () => {
+      if (stored === null) {
+        throw VaultError.certAcmeFailed("no ACME account for this certificate");
+      }
+      return parseAcmeAccount(stored);
+    });
+  }
+
+  private async renewOnStoredAccount(
+    account: StoredAccount,
+    material: ReturnType<CertificateEngine["getCertificatePem"]>,
+    httpPort: number | undefined,
+  ): Promise<ReturnType<typeof splitChain>> {
     if (material.csrPem === null) throw VaultError.certCsrFailed("no stored CSR");
     const domains = certificateToRenew(material.certificatePem).sans;
     const csrDer = pemToDer(material.csrPem);
@@ -367,80 +507,10 @@ export class CertManager {
         HTTP_01,
         "dns-01 renewal requires interactive issuance",
       );
-      await solveHttp01(client, challenge, options?.httpPort);
+      await solveHttp01(client, challenge, httpPort);
     }
 
-    const { leaf, chain } = splitChain(await finalizeAndDownload(client, order, csrDer));
-    await this.engine.updateCertificate(
-      secretId,
-      leaf,
-      chain ?? undefined,
-      { renewed: true, handle },
-      caller,
-    );
-
-    return this.engine.getCertificateStatus(secretId, caller, handle);
-  }
-
-  /**
-   * Renew an ACME-issued certificate on a new key: a new request for the names
-   * the stored certificate holds and a new account at the stored account's CA,
-   * the four replaced in the engine's one transaction. The new account holds no
-   * authorization, so every name is validated again, over http-01 or, with
-   * `dns01`, over dns-01. Never the scheduler's: it needs a contact address and
-   * the operator's word.
-   *
-   * The certificate and the account it replaces stay valid at the CA, which is
-   * told of neither.
-   */
-  async rekeyCertificate(secretId: string, options: RekeyOptions): Promise<RekeyedCertificate> {
-    assertNewAccountOptions(options);
-    const { caller, handle } = options;
-
-    const { accountUrl } = await this.storedAccount(secretId, caller, handle);
-    const { certificatePem: replaced, pqKeyExchange } = this.engine.getCertificatePem(
-      secretId,
-      caller,
-      handle,
-    );
-    const { subject, sans } = certificateToRenew(replaced);
-    const commonName = commonNameAmong(sans, subject);
-    assertCommonName(commonName);
-
-    const { privateKeyPem, csrPem, acmeAccountJson, ...issued } = await this.issueOnNewAccount(
-      this.directoryUrl ?? directoryForAccount(accountUrl),
-      commonName,
-      sans,
-      { ...options, pqKeyExchange: pqKeyExchange || asksPqKeyExchange(options) },
-    );
-    await this.engine.updateCertificate(
-      secretId,
-      issued.certificatePem,
-      issued.chainPem,
-      { renewed: true, handle, rekey: { privateKeyPem, csrPem, acmeAccountJson } },
-      caller,
-    );
-
-    return {
-      status: this.engine.getCertificateStatus(secretId, caller, handle),
-      accountKeyAlgorithm: issued.accountKeyAlgorithm,
-    };
-  }
-
-  getCertificateInfo(secretId: string, caller?: CallerContext): CertificateStatus {
-    return this.engine.getCertificateStatus(secretId, caller);
-  }
-
-  private async storedAccount(
-    secretId: string,
-    caller: CallerContext | undefined,
-    handle: string | undefined,
-  ): Promise<{ privateKeyPem: string; accountUrl: string }> {
-    const stored = await this.engine.getAcmeAccount(secretId, caller, handle);
-    if (stored === null) {
-      throw VaultError.certAcmeFailed("no ACME account for this certificate");
-    }
-    return parseAcmeAccount(stored);
+    return splitChain(await finalizeAndDownload(client, order, csrDer));
   }
 
   private async issueOnNewAccount(
@@ -679,7 +749,7 @@ function assertAccountKey(choice: unknown): void {
   }
 }
 
-function parseAcmeAccount(json: string): { privateKeyPem: string; accountUrl: string } {
+function parseAcmeAccount(json: string): StoredAccount {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);

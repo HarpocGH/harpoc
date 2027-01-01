@@ -1,6 +1,17 @@
 import type { VaultEngine } from "@harpoc/core";
-import type { CallerContext, OAuthFlowResult, OAuthProviderConfig } from "@harpoc/shared";
-import { ErrorCode, VaultError, LOOPBACK_URL_HOSTS, errnoOf } from "@harpoc/shared";
+import type {
+  CallerContext,
+  OAuthFlowResult,
+  OAuthGrantType,
+  OAuthProviderConfig,
+} from "@harpoc/shared";
+import {
+  ErrorCode,
+  VaultError,
+  LOOPBACK_URL_HOSTS,
+  OAUTH_FLOW_RECHECK_MS,
+  errnoOf,
+} from "@harpoc/shared";
 import { AuthorizationCodeFlow, buildAuthorizationUrl } from "./flows/authorization-code.js";
 import { ClientCredentialsFlow } from "./flows/client-credentials.js";
 import { DeviceCodeFlow } from "./flows/device-code.js";
@@ -15,9 +26,18 @@ export interface OAuthManagerOptions {
   callbackPort?: number;
   callbackTimeoutMs?: number;
   /**
+   * How long a device-code flow waits for its user, from the device start's
+   * answer on; past it the flow ends `OAUTH_CALLBACK_TIMEOUT`, a poll that is
+   * out not waited for. Unset by default, as is a value that is not finite,
+   * below 1 or above 2147483647: the flow then polls for as long as the
+   * provider's `expires_in` lets it.
+   */
+  deviceTimeoutMs?: number;
+  /**
    * Called when a background flow fails: an authorization-code flow's wait
-   * for the callback and its exchange, or a device-code poll (the secret
-   * stays PENDING). An aborted or superseded flow is not reported. Default:
+   * for the callback and its exchange, or a device-code poll, one that the
+   * vault refused to let go on among them. A flow that the host cancelled or
+   * that a restart through this manager superseded is not reported. Default:
    * no-op — the package stays console-free; the host decides how to report.
    */
   onBackgroundFlowError?: (secretId: string, err: unknown) => void;
@@ -28,10 +48,27 @@ export interface OAuthManagerOptions {
    * Device-code flows hold no socket and are not counted.
    */
   maxPendingAuthorizations?: number;
+  /**
+   * The interval at which every running flow's secret is asked whether it
+   * still holds the flow's start. Default {@link OAUTH_FLOW_RECHECK_MS},
+   * which a value that is not finite, below 1 or above 2147483647 falls back
+   * to.
+   */
+  flowRecheckMs?: number;
 }
 
 /** Default ceiling on socket-holding authorization-code flows. */
 export const DEFAULT_MAX_PENDING_AUTHORIZATIONS = 32;
+
+/** Node's timer takes a delay that is not finite, below 1 or above this as one of 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function isTimerDelay(ms: number | undefined): ms is number {
+  return ms !== undefined && ms >= 1 && ms <= MAX_TIMER_DELAY_MS;
+}
+
+/** Where a flow stood when it ended: the word of its failed row. */
+type FlowPosition = Parameters<VaultEngine["auditOAuthFlowFailure"]>[1];
 
 /**
  * A registered background flow. `holdsSocket` marks the authorization-code
@@ -39,6 +76,7 @@ export const DEFAULT_MAX_PENDING_AUTHORIZATIONS = 32;
  * whole callback window, and therefore the ones the cap counts.
  */
 interface PendingFlow {
+  secretId: string;
   controller: AbortController;
   holdsSocket: boolean;
   /** Set by the completer before it unregisters: this flow can no longer run. */
@@ -47,6 +85,12 @@ interface PendingFlow {
    * tokens must never be stored. The engine refuses them by the mark below; a flow noted here is
    * dropped before it, without a failed row or a report. */
   superseded: boolean;
+  /** Set once the flow's end is decided, with the error the flow ends with, or without one in the
+   * turn in which the engine's completion is called, whose answer is the end. The engine is asked
+   * nothing more of such a flow: its answer would be a second failed row, or one behind a
+   * success. `by` is whose answer the end is, and so whose row: the manager writes none for an
+   * end that a call of the engine answered, a fault of that call among them. */
+  ended?: { by: "engine" | "manager"; error: unknown };
   /** What the engine answered to this flow's own start; read again later, it could be a restart's. */
   flowMark: string;
   /** Settles once a socket-holding flow's callback server has closed (its port free again). */
@@ -57,7 +101,7 @@ interface PendingFlow {
  * Result of starting a device-code flow. `completion` settles when the
  * background poll finishes: resolves once the secret is ACTIVE, rejects on
  * poll failure/timeout/abort. Safe to ignore: rejections are marked handled
- * internally and, unless the flow was aborted or superseded, routed to
+ * internally and, unless the flow was cancelled or superseded, routed to
  * onBackgroundFlowError. Never serialize this into wire output — the promise
  * serializes as `{}`; hosts build their own shape.
  */
@@ -71,7 +115,7 @@ export interface DeviceCodeFlowResult extends OAuthFlowResult {
  * when the redirect arrives and the code has been exchanged (resolves once the
  * secret is ACTIVE; rejects on callback timeout/exchange failure/abort). Safe
  * to ignore — rejections are marked handled internally and, unless the flow
- * was aborted or superseded, routed to onBackgroundFlowError. Never serialize
+ * was cancelled or superseded, routed to onBackgroundFlowError. Never serialize
  * this: the promise serializes as `{}`.
  */
 export interface AuthorizationCodeStart {
@@ -95,11 +139,12 @@ function toFlowError(err: unknown): VaultError {
   );
 }
 
-/**
- * Race the OAuth redirect (or the callback server's own timeout/invalid-state
- * rejection) against an abort from cancelFlow/cancelPendingFlows. An abort also
- * stops the server: no redirect can be honoured once the flow is cancelled.
- */
+/** A fault says nothing of the flow; the engine's check answers one `INTERNAL_ERROR`, and no refusal has that code. */
+function isRefusal(err: unknown): err is VaultError {
+  return err instanceof VaultError && err.code !== ErrorCode.INTERNAL_ERROR;
+}
+
+/** An abort stops the server too: no redirect can be honoured once the flow is over. */
 function waitForCallbackOrAbort(
   callbackServer: CallbackServer,
   signal: AbortSignal,
@@ -144,6 +189,15 @@ function assertAuthMethodPairing(config: OAuthProviderConfig): void {
       "client_secret_basic requires a client secret: the method sends the client credentials in an Authorization header, which a public client cannot form — supply the secret, or choose client_secret_post (the default) for a public client",
     );
   }
+}
+
+/** What no flow of the grant can run without, judged where the pairing above is, for its reason. */
+function assertGiven(
+  config: OAuthProviderConfig,
+  key: "auth_endpoint" | "device_authorization_endpoint" | "client_secret",
+  grant: OAuthGrantType,
+): void {
+  if (!config[key]) throw VaultError.invalidInput(`${key} is required for ${grant} flow`);
 }
 
 /**
@@ -191,8 +245,11 @@ export class OAuthManager {
   private openBrowser: (url: string) => Promise<void>;
   private callbackPort: number;
   private callbackTimeoutMs: number;
+  private readonly deviceTimeoutMs: number | undefined;
   private onBackgroundFlowError?: (secretId: string, err: unknown) => void;
   private maxPendingAuthorizations: number;
+  private readonly flowRecheckMs: number;
+  private recheckTimer: ReturnType<typeof setInterval> | null = null;
   private readonly pendingFlows = new Map<string, PendingFlow>();
   /**
    * Every flow that can still run. The per-secret map holds only the newest
@@ -218,6 +275,14 @@ export class OAuthManager {
       requestedMax !== undefined && Number.isFinite(requestedMax)
         ? requestedMax
         : DEFAULT_MAX_PENDING_AUTHORIZATIONS;
+    // Taken as they stand, such values would end every device flow at once and read the store each
+    // millisecond for every running flow.
+    this.deviceTimeoutMs = isTimerDelay(options?.deviceTimeoutMs)
+      ? options.deviceTimeoutMs
+      : undefined;
+    this.flowRecheckMs = isTimerDelay(options?.flowRecheckMs)
+      ? options.flowRecheckMs
+      : OAUTH_FLOW_RECHECK_MS;
   }
 
   /**
@@ -271,8 +336,18 @@ export class OAuthManager {
     project?: string,
     caller?: CallerContext,
   ): Promise<AuthorizationCodeStart> {
+    return (await this.beginAuthorizationCode(name, config, project, caller)).start;
+  }
+
+  private async beginAuthorizationCode(
+    name: string,
+    config: OAuthProviderConfig,
+    project?: string,
+    caller?: CallerContext,
+  ): Promise<{ start: AuthorizationCodeStart; pending: PendingFlow }> {
     const asked = resolveProvider(config);
     assertAuthMethodPairing(asked);
+    assertGiven(asked, "auth_endpoint", "authorization_code");
     const { handle, secretId, flowMark, pqKeyExchange } = await this.engine.createOAuthSecret(
       name,
       asked,
@@ -292,13 +367,19 @@ export class OAuthManager {
     // holding a socket that this start replaces) is exempt — and before the
     // CallbackServer exists, so a refusal binds no socket and arms no timer.
     // The PENDING secret row above stays; resuming it takes `rotate` on it
-    // (or the trusted path), as a refresh does.
+    // (or the trusted path), as a refresh does. So this refusal, unlike another
+    // rate limit's, stands behind a committed write, and has its failed row.
     if (
       predecessor?.holdsSocket !== true &&
       this.countSocketFlows() >= this.maxPendingAuthorizations
     ) {
       predecessor?.controller.abort();
-      throw new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many pending authorization flows");
+      const refused = new VaultError(
+        ErrorCode.RATE_LIMIT_EXCEEDED,
+        "Too many pending authorization flows",
+      );
+      this.recordFailure(secretId, "start", refused);
+      throw refused;
     }
 
     // Reserve the slot before the bind: a fresh start counts toward the
@@ -312,14 +393,14 @@ export class OAuthManager {
     // tokens could no longer be stored correctly.
     const controller = new AbortController();
     const pending: PendingFlow = {
+      secretId,
       controller,
       holdsSocket: true,
       settled: false,
       superseded: false,
       flowMark,
     };
-    this.pendingFlows.set(secretId, pending);
-    this.liveFlows.add(pending);
+    this.registerPendingFlow(pending);
 
     const loopbackTarget = loopbackCallbackTarget(resolved.redirect_uri);
     const callbackServer = loopbackTarget
@@ -365,15 +446,13 @@ export class OAuthManager {
         () => undefined,
       );
 
-      return { handle, secretId, authUrl, completion };
+      return { start: { handle, secretId, authUrl, completion }, pending };
     } catch (err) {
-      this.liveFlows.delete(pending);
+      const end = this.endOf(pending, "start", err);
+      this.unregisterPendingFlow(secretId, pending);
       predecessor?.controller.abort();
-      if (this.pendingFlows.get(secretId)?.controller === controller) {
-        this.pendingFlows.delete(secretId);
-      }
       await callbackServer.stop();
-      throw toFlowError(err);
+      throw end;
     }
   }
 
@@ -387,15 +466,18 @@ export class OAuthManager {
     project?: string,
     caller?: CallerContext,
   ): Promise<OAuthFlowResult> {
-    const start = await this.startAuthorizationCodeDeferred(name, config, project, caller);
+    const { start, pending } = await this.beginAuthorizationCode(name, config, project, caller);
 
     try {
       await this.openBrowser(start.authUrl);
     } catch (err) {
       // No browser means no callback will ever arrive: abort the flow (which
-      // stops the callback server) instead of leaving it pending.
-      this.cancelFlow(start.secretId);
-      throw toFlowError(err);
+      // stops the callback server) instead of leaving it pending. A plain
+      // abort, no end that the host is told of: the caller reads the error here.
+      const error = toFlowError(err);
+      if (this.isAsked(pending)) this.recordFailure(pending.secretId, "start", error);
+      pending.controller.abort();
+      throw error;
     }
 
     await start.completion;
@@ -417,11 +499,20 @@ export class OAuthManager {
     pending: PendingFlow,
   ): Promise<void> {
     const completion = (async () => {
+      let position: FlowPosition = "callback";
       try {
         const { code } = await waitForCallbackOrAbort(callbackServer, pending.controller.signal);
-        const tokens = await flow.handleCallback(code, resolved, redirectUri, codeVerifier);
+        position = "exchange";
+        const tokens = await this.untilEnded(
+          pending,
+          flow.handleCallback(code, resolved, redirectUri, codeVerifier, () => {
+            this.assertMaySend(pending);
+          }),
+        );
         this.assertNotSuperseded(pending);
+        this.assertNotCancelled(pending);
         const expiresAt = tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined;
+        pending.ended = { by: "engine", error: undefined };
         await this.engine.completeOAuthFlow(
           secretId,
           tokens.access_token,
@@ -430,7 +521,7 @@ export class OAuthManager {
           pending.flowMark,
         );
       } catch (err) {
-        throw toFlowError(err);
+        throw this.endOf(pending, position, err);
       } finally {
         await callbackServer.stop();
       }
@@ -440,10 +531,10 @@ export class OAuthManager {
     // unhandled rejection.
     completion
       .catch((err: unknown) => {
-        // An abort is an expected cancellation; anything else (callback
-        // timeout, token exchange failure, completeOAuthFlow on a sealed
-        // engine) is surfaced — the secret stays PENDING either way.
-        if (!pending.controller.signal.aborted && !pending.superseded) {
+        // A cancellation is the host's own act; anything else (callback
+        // timeout, token exchange failure, a flow the engine refused) is
+        // surfaced.
+        if (pending.ended) {
           try {
             this.onBackgroundFlowError?.(secretId, err);
           } catch {
@@ -465,7 +556,114 @@ export class OAuthManager {
 
   private assertNotCancelled(pending: PendingFlow): void {
     if (pending.controller.signal.aborted) {
-      throw VaultError.oauthFlowFailed("Client-credentials flow cancelled");
+      throw VaultError.oauthFlowFailed("OAuth flow cancelled");
+    }
+  }
+
+  /** Over by its host's word or by a restart here: no failure to record or to report. */
+  private isGivenUp(pending: PendingFlow): boolean {
+    return pending.superseded || pending.controller.signal.aborted;
+  }
+
+  private isAsked(pending: PendingFlow): boolean {
+    return !pending.ended && !this.isGivenUp(pending);
+  }
+
+  /** The one way this manager ends a running flow with an error: the first end stands, and the completion rejects with it. */
+  private endFlow(pending: PendingFlow, by: "engine" | "manager", error: unknown): void {
+    if (pending.ended) return;
+    pending.ended = { by, error };
+    pending.controller.abort(error);
+  }
+
+  /**
+   * What a flow ends with, asked once, in its own `catch`: an end of the manager's has its row
+   * before the rejection tells anyone, since a host may destroy its engine on it. A flow given up
+   * by its host or for a restart here has none.
+   */
+  private endOf(pending: PendingFlow, position: FlowPosition, err: unknown): VaultError {
+    if (this.isAsked(pending)) pending.ended = { by: "manager", error: err };
+    const error = toFlowError(pending.ended?.error ?? err);
+    if (pending.ended?.by === "manager") this.recordFailure(pending.secretId, position, error);
+    return error;
+  }
+
+  private recordFailure(secretId: string, position: FlowPosition, error: VaultError): void {
+    try {
+      this.engine.auditOAuthFlowFailure(secretId, position, error);
+    } catch {
+      // A row that cannot be written changes nothing for the flow: its caller and its host are
+      // owed the flow's own error.
+    }
+  }
+
+  /** `step`, but for a flow that this manager ends under it: a request that is out is not waited for. */
+  private untilEnded<T>(pending: PendingFlow, step: Promise<T>): Promise<T> {
+    const { signal } = pending.controller;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => {
+        if (pending.ended) reject(pending.ended.error);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      void step.then(resolve, reject).finally(() => {
+        signal.removeEventListener("abort", onAbort);
+      });
+    });
+  }
+
+  /**
+   * Ahead of each request that carries the client secret, in its turn. A fault of the check ends
+   * the flow as a refusal does: nothing goes out unjudged. A flow superseded here goes on unasked
+   * until its restart aborts it, since the engine would refuse its mark with a failed row.
+   */
+  private assertMaySend(pending: PendingFlow): void {
+    if (this.isAsked(pending)) {
+      try {
+        this.engine.assertFlowPending(pending.secretId, pending.flowMark);
+      } catch (err) {
+        this.endFlow(pending, "engine", err);
+        throw err;
+      }
+    } else if (pending.controller.signal.aborted) {
+      this.assertNotSuperseded(pending);
+      this.assertNotCancelled(pending);
+    }
+  }
+
+  /** A throw out of a timer ends the process: no error of the check leaves here. */
+  private recheckLiveFlows(): void {
+    for (const pending of this.liveFlows) {
+      if (!this.isAsked(pending)) continue;
+      try {
+        this.engine.assertFlowPending(pending.secretId, pending.flowMark);
+      } catch (err) {
+        if (isRefusal(err)) this.endFlow(pending, "engine", err);
+      }
+    }
+  }
+
+  /** A flow given up already is not ended a second time, as a failure: its poll alone stops. */
+  private boundDeviceFlow(pending: PendingFlow): ReturnType<typeof setTimeout> | undefined {
+    if (this.deviceTimeoutMs === undefined) return undefined;
+    const bound = setTimeout(() => {
+      if (this.isAsked(pending)) {
+        this.endFlow(pending, "manager", VaultError.oauthCallbackTimeout());
+      } else {
+        pending.controller.abort();
+      }
+    }, this.deviceTimeoutMs);
+    bound.unref();
+    return bound;
+  }
+
+  private registerPendingFlow(flow: PendingFlow): void {
+    this.pendingFlows.set(flow.secretId, flow);
+    this.liveFlows.add(flow);
+    if (this.recheckTimer === null) {
+      this.recheckTimer = setInterval(() => {
+        this.recheckLiveFlows();
+      }, this.flowRecheckMs);
+      this.recheckTimer.unref();
     }
   }
 
@@ -478,6 +676,10 @@ export class OAuthManager {
     this.liveFlows.delete(flow);
     if (this.pendingFlows.get(secretId) === flow) {
       this.pendingFlows.delete(secretId);
+    }
+    if (this.liveFlows.size === 0 && this.recheckTimer !== null) {
+      clearInterval(this.recheckTimer);
+      this.recheckTimer = null;
     }
   }
 
@@ -496,6 +698,7 @@ export class OAuthManager {
   ): Promise<OAuthFlowResult> {
     const asked = resolveProvider(config);
     assertAuthMethodPairing(asked);
+    assertGiven(asked, "client_secret", "client_credentials");
     const { handle, secretId, flowMark, pqKeyExchange } = await this.engine.createOAuthSecret(
       name,
       asked,
@@ -509,22 +712,28 @@ export class OAuthManager {
     predecessor?.controller.abort();
 
     const pending: PendingFlow = {
+      secretId,
       controller: new AbortController(),
       holdsSocket: false,
       settled: false,
       superseded: false,
       flowMark,
     };
-    this.pendingFlows.set(secretId, pending);
-    this.liveFlows.add(pending);
+    this.registerPendingFlow(pending);
 
     try {
       const flow = new ClientCredentialsFlow();
-      const tokens = await flow.authenticate(resolved);
+      const tokens = await this.untilEnded(
+        pending,
+        flow.authenticate(resolved, () => {
+          this.assertMaySend(pending);
+        }),
+      );
       this.assertNotSuperseded(pending);
       this.assertNotCancelled(pending);
 
       const expiresAt = tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined;
+      pending.ended = { by: "engine", error: undefined };
       await this.engine.completeOAuthFlow(
         secretId,
         tokens.access_token,
@@ -539,7 +748,7 @@ export class OAuthManager {
         message: `Client credentials flow completed for ${resolved.provider}`,
       };
     } catch (err) {
-      throw toFlowError(err);
+      throw this.endOf(pending, "exchange", err);
     } finally {
       pending.settled = true;
       this.unregisterPendingFlow(secretId, pending);
@@ -561,6 +770,7 @@ export class OAuthManager {
   ): Promise<DeviceCodeFlowResult> {
     const asked = resolveProvider(config);
     assertAuthMethodPairing(asked);
+    assertGiven(asked, "device_authorization_endpoint", "device_code");
     const { handle, secretId, flowMark, pqKeyExchange } = await this.engine.createOAuthSecret(
       name,
       asked,
@@ -575,23 +785,24 @@ export class OAuthManager {
     // A device-code poll holds no listener: registered for cancellation, but
     // outside the authorization cap.
     const pending: PendingFlow = {
+      secretId,
       controller: new AbortController(),
       holdsSocket: false,
       settled: false,
       superseded: false,
       flowMark,
     };
-    this.pendingFlows.set(secretId, pending);
-    this.liveFlows.add(pending);
+    this.registerPendingFlow(pending);
 
     const flow = new DeviceCodeFlow();
     let deviceResult: DeviceCodeStartResult;
     try {
       deviceResult = await flow.startFlow(resolved);
     } catch (err) {
+      const end = this.endOf(pending, "device_start", err);
       this.unregisterPendingFlow(secretId, pending);
       predecessor?.controller.abort();
-      throw toFlowError(err);
+      throw end;
     }
     predecessor?.controller.abort();
 
@@ -626,16 +837,25 @@ export class OAuthManager {
     pending: PendingFlow,
   ): Promise<void> {
     const completion = (async () => {
+      const bound = this.boundDeviceFlow(pending);
       try {
-        const tokens = await flow.pollForToken(
-          deviceCode,
-          interval,
-          config,
-          expiresIn,
-          pending.controller.signal,
+        const tokens = await this.untilEnded(
+          pending,
+          flow.pollForToken(
+            deviceCode,
+            interval,
+            config,
+            expiresIn,
+            pending.controller.signal,
+            () => {
+              this.assertMaySend(pending);
+            },
+          ),
         );
         this.assertNotSuperseded(pending);
+        this.assertNotCancelled(pending);
         const expiresAt = tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined;
+        pending.ended = { by: "engine", error: undefined };
         await this.engine.completeOAuthFlow(
           secretId,
           tokens.access_token,
@@ -644,7 +864,9 @@ export class OAuthManager {
           pending.flowMark,
         );
       } catch (err) {
-        throw toFlowError(err);
+        throw this.endOf(pending, "poll", err);
+      } finally {
+        clearTimeout(bound);
       }
     })();
     // Derived chain: keeps onBackgroundFlowError semantics AND marks the
@@ -652,10 +874,9 @@ export class OAuthManager {
     // unhandled rejection.
     completion
       .catch((err: unknown) => {
-        // An abort is an expected cancellation; anything else (poll failure,
-        // timeout, completeOAuthFlow on a sealed engine) is surfaced — the
-        // secret stays PENDING either way.
-        if (!pending.controller.signal.aborted && !pending.superseded) {
+        // A cancellation is the host's own act; anything else (poll failure,
+        // timeout, a flow the engine refused) is surfaced.
+        if (pending.ended) {
           try {
             this.onBackgroundFlowError?.(secretId, err);
           } catch {

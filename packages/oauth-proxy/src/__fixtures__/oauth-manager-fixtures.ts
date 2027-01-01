@@ -1,9 +1,14 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
+import { OAUTH_FLOW_RECHECK_MS } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
-import type { VaultEngine } from "@harpoc/core";
+import { VaultEngine } from "@harpoc/core";
+import { storeDbOf } from "@harpoc/test-utils";
 import { CallbackServer } from "../callback-server.js";
 import { DeviceCodeFlow } from "../flows/device-code.js";
 import { OAuthManager } from "../oauth-manager.js";
@@ -168,6 +173,58 @@ export function useLoopbackEndpoints(
   return { tokenUrl: () => tokenServerUrl, deviceUrl: () => deviceServerUrl };
 }
 
+/**
+ * A real vault for each test of the file, its clock faked behind the unlock, so that the engine's
+ * own monitor stays on the real one: a manager's sweep runs where a row says `sweep` and nowhere
+ * else, and only the flow's check can seal. A manager that a row makes joins `managers`, which the
+ * teardown cancels ahead of the engine's end.
+ */
+export function useFlowEngine(prefix: string): {
+  engine: () => VaultEngine;
+  dir: () => string;
+  managers: OAuthManager[];
+} {
+  const managers: OAuthManager[] = [];
+  let dir: string;
+  let engine: VaultEngine;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), prefix));
+    engine = new VaultEngine({
+      dbPath: join(dir, "test.vault.db"),
+      sessionPath: join(dir, "session.json"),
+    });
+    await engine.initVault("password");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  });
+
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) manager.cancelPendingFlows();
+    vi.useRealTimers();
+    await engine.destroy();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  return { engine: () => engine, dir: () => dir, managers };
+}
+
+export const sweep = (times = 1): void => {
+  vi.advanceTimersByTime(times * OAUTH_FLOW_RECHECK_MS);
+};
+
+export interface Statements {
+  prepare(sql: string): { get(...params: unknown[]): unknown };
+}
+
+/** The newest secret's id, read without a wait and without a row. */
+export function secretIdNow(engine: VaultEngine): string {
+  return (
+    storeDbOf<Statements>(engine)
+      .prepare("SELECT id FROM secrets ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .get() as { id: string }
+  ).id;
+}
+
 export function clientCredentialsConfig(tokenUrl: string): OAuthProviderConfig {
   return {
     provider: "custom",
@@ -202,6 +259,8 @@ export function deviceCodeConfig(tokenUrl: string, deviceUrl: string): OAuthProv
 
 export interface FakeEngine {
   createOAuthSecret: Mock;
+  assertFlowPending: Mock;
+  auditOAuthFlowFailure: Mock;
   completeOAuthFlow: Mock;
 }
 
@@ -215,6 +274,8 @@ export function makeFakeEngine({ pqKeyExchange = false } = {}): FakeEngine {
       flowMark: `mark-${String(++starts)}`,
       pqKeyExchange,
     })),
+    assertFlowPending: vi.fn(() => undefined),
+    auditOAuthFlowFailure: vi.fn(() => undefined),
     completeOAuthFlow: vi.fn(async () => undefined),
   };
 }
@@ -232,6 +293,8 @@ export function makePerNameFakeEngine(): FakeEngine {
       flowMark: `mark-${name}`,
       pqKeyExchange: false,
     })),
+    assertFlowPending: vi.fn(() => undefined),
+    auditOAuthFlowFailure: vi.fn(() => undefined),
     completeOAuthFlow: vi.fn(async () => undefined),
   };
 }

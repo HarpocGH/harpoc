@@ -16,7 +16,9 @@ import { matchesSecretNameScope } from "./name-pattern.js";
  * `principal_type` claim is required — `createToken` always mints it and
  * `verifyToken` refuses a payload without one — so the caller's type is the
  * claim, verbatim; the `project` claim rides along so the engine can derive
- * the (project, <claim>) principal. The optional `iface` tags which interface
+ * the (project, <claim>) principal. The token's id and its expiry, in
+ * milliseconds, are written here and nowhere else (pinned by a tripwire in
+ * @harpoc/integration). The optional `iface` tags which interface
  * the request arrived through and `remoteAddress` its socket peer — audit
  * attribution only, never consulted by policy matching.
  */
@@ -28,6 +30,8 @@ export function callerFromToken(
   const caller: CallerContext = {
     principal_type: token.principal_type,
     principal_id: token.sub,
+    token_id: token.jti,
+    token_expires_at: token.exp * 1000,
   };
   if (token.project) {
     caller.project = token.project;

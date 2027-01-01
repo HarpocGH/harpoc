@@ -216,7 +216,13 @@ describe("policy commands — token path", () => {
     expect(mockEngine.listPolicies).toHaveBeenCalledTimes(0);
     expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
       [
-        { principal_type: "agent", principal_id: "agent-1", interface: "cli" },
+        {
+          principal_type: "agent",
+          principal_id: "agent-1",
+          token_id: "jti-1",
+          token_expires_at: 2_000_000_000_000,
+          interface: "cli",
+        },
         "policy list",
         "permission",
       ],

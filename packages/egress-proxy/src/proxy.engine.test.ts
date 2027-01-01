@@ -2,8 +2,9 @@ import { mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Mock } from "vitest";
+import type { Mock, MockInstance } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
 import { VaultEngine } from "@harpoc/core";
 import {
@@ -14,14 +15,26 @@ import {
   callerFromToken,
 } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
-import { handleUseRows, nonReadAuditCount, stubbedDerivations } from "@harpoc/test-utils";
+import {
+  handleUseRows,
+  nonReadAuditCount,
+  stubbedDerivations,
+  trailUnder,
+} from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine, ProxyReported } from "./proxy.js";
+import { RefusalBudget, refusalBudgetKey } from "./refusal-budget.js";
 import { SECRET_VALUE } from "./__fixtures__/engine-double.js";
 import { inTime, proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
-import { openTunnel } from "./__fixtures__/tunnel-client.js";
+import {
+  ESTABLISHED,
+  answerInTunnel,
+  closeOf,
+  fields,
+  openTunnel,
+} from "./__fixtures__/tunnel-client.js";
 import {
   FIXTURE_CA_PEM,
   UPSTREAM_TLS,
@@ -37,6 +50,7 @@ vi.mock("../../core/dist/crypto/argon2.js", async (importOriginal) =>
 const CA_HOSTS = ["127.0.0.1"];
 const CA = createCa({ permittedHosts: CA_HOSTS, validityDays: 30 });
 const CA_OPTIONS: ProxyCaOptions = { certPem: CA.certPem, keyPem: CA.keyPem, hosts: CA_HOSTS };
+const HANDLE = "secret://gh-pat";
 
 let upstream: UpstreamFixture;
 let tempDir: string;
@@ -111,6 +125,27 @@ function send(token: string, headers: Record<string, string> = {}): Promise<Prox
     path: `/127.0.0.1:${upstream.port}/user`,
     headers: { "proxy-authorization": `Bearer ${token}`, ...headers },
   });
+}
+
+/** `HANDLE`, pinned to the fixture CA, allowed for `origin` through the proxy and granted to agent-a: the grant's id. */
+async function brokeredSecret(origin: string): Promise<string> {
+  await engine.createSecret({
+    name: "gh-pat",
+    type: "api_key",
+    value: new Uint8Array(Buffer.from(SECRET_VALUE)),
+  });
+  await engine.setConnectionConfig(HANDLE, { http: { ca_pem: FIXTURE_CA_PEM } });
+  await engine.setInjectionPolicy(HANDLE, { url_allowlist: [`${origin}/*`], proxy: true });
+  const grant = engine.grantPolicy(
+    {
+      secretId: await engine.resolveSecretId(HANDLE),
+      principalType: "agent",
+      principalId: "agent-a",
+      permissions: ["use"],
+    },
+    "test-admin",
+  );
+  return grant.id;
 }
 
 // A pass-through has no CA pin: the fixture CA joins the default store.
@@ -338,26 +373,7 @@ describe("the proxy against a real engine", () => {
   it("a client that hangs up ahead of its response's head leaves the request's one secret.use row, failed PROXY_CLIENT_DISCONNECTED with no status, and no report", async () => {
     const silent = await startUpstream();
     try {
-      const handle = "secret://gh-pat";
-      await engine.createSecret({
-        name: "gh-pat",
-        type: "api_key",
-        value: new Uint8Array(Buffer.from(SECRET_VALUE)),
-      });
-      await engine.setConnectionConfig(handle, { http: { ca_pem: FIXTURE_CA_PEM } });
-      await engine.setInjectionPolicy(handle, {
-        url_allowlist: [`${silent.origin}/*`],
-        proxy: true,
-      });
-      engine.grantPolicy(
-        {
-          secretId: await engine.resolveSecretId(handle),
-          principalType: "agent",
-          principalId: "agent-a",
-          permissions: ["use"],
-        },
-        "test-admin",
-      );
+      await brokeredSecret(silent.origin);
       resolveForProxy.mockImplementation((...args) => engine.resolveForProxy(...args));
       await proxy.close();
       proxy = createEgressProxy({ engine: proxyEngine, onError, timeoutMs: 3_000 });
@@ -386,7 +402,7 @@ describe("the proxy against a real engine", () => {
       await inTime(upstreamClosed, "the upstream's connection was still open");
       await proxy.close();
 
-      const rows = await handleUseRows(engine, handle);
+      const rows = await handleUseRows(engine, HANDLE);
       expect(rows.map((row) => [row.success, row.detail])).toEqual([
         [
           false,
@@ -419,5 +435,229 @@ describe("the proxy against a real engine", () => {
       port,
       host: "127.0.0.1",
     });
+  });
+});
+
+describe("a token that ends behind the admission, while the engine derives its request's handle", () => {
+  const TTL_MS = 60_000;
+  const KEY = refusalBudgetKey({
+    principal_type: TokenPrincipalType.AGENT,
+    principal_id: "agent-a",
+  });
+  const SECRET = `secret=${encodeURIComponent(HANDLE)}`;
+  const BROKERED = { authorization: "Bearer harpoc:gh-pat" };
+  const CHALLENGES = {
+    401: { "www-authenticate": 'Bearer realm="harpoc"' },
+    407: { "proxy-authenticate": 'Basic realm="harpoc", Bearer realm="harpoc"' },
+  };
+  /** What a report names of the token's caller. */
+  const CALLER: ProxyReported = { principal: "agent-a", tokenless: false };
+  /** How a token ends, its code, its status outside a tunnel and its text. */
+  const ENDS = [
+    ["revoked", ErrorCode.TOKEN_REVOKED, 401, "Token revoked"],
+    ["expired", ErrorCode.TOKEN_EXPIRED, 407, "Token expired"],
+  ] as const;
+  type End = (typeof ENDS)[number][0];
+
+  /** Each request the engine judges, the type of its row and what its report names beside its caller. */
+  const requests: [
+    title: string,
+    path: () => string,
+    headers: Record<string, string>,
+    eventType: AuditEventType,
+    named: () => ProxyReported,
+  ][] = [
+    [
+      "a brokered request",
+      () => `/127.0.0.1:${upstream.port}/user`,
+      BROKERED,
+      AuditEventType.SECRET_USE,
+      () => ({ operation: `GET ${upstream.origin}`, handle: HANDLE }),
+    ],
+    [
+      "a read of its kept headers",
+      () => `/.harpoc/response-headers?${SECRET}`,
+      {},
+      AuditEventType.SECRET_READ,
+      () => ({ operation: "proxy response-headers" }),
+    ],
+    [
+      "a check",
+      () => `/.harpoc/check?${SECRET}&url=${encodeURIComponent(`${upstream.origin}/user`)}`,
+      {},
+      AuditEventType.SECRET_CHECK,
+      () => ({ operation: "proxy check" }),
+    ],
+  ];
+
+  let grantId: string;
+  let budget: RefusalBudget;
+  let charge: MockInstance<RefusalBudget["charge"]>;
+  /** What happens once while the next of the three engine calls is under way. */
+  let meanwhile: () => void;
+
+  /** The call has run to its first wait, the handle's derivation: its judgement stands behind it. */
+  function underWay<T>(answer: Promise<T>): Promise<T> {
+    const now = meanwhile;
+    meanwhile = () => undefined;
+    now();
+    return answer;
+  }
+
+  beforeEach(async () => {
+    meanwhile = () => undefined;
+    grantId = await brokeredSecret(upstream.origin);
+    resolveForProxy.mockImplementation((...args) => underWay(engine.resolveForProxy(...args)));
+    proxyEngine.keptResponseHeaders = (...args) => underWay(engine.keptResponseHeaders(...args));
+    proxyEngine.checkForProxy = (...args) => underWay(engine.checkForProxy(...args));
+    await proxy.close();
+    budget = new RefusalBudget(1);
+    charge = vi.spyOn(budget, "charge");
+    proxy = createEgressProxy({
+      engine: proxyEngine,
+      ca: CA_OPTIONS,
+      refusalBudget: budget,
+      onError,
+    });
+    port = (await proxy.listenTcp(0, "127.0.0.1")).port;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A token of agent-a and what ends it: a revoke, or the clock past its expiry. */
+  function endingToken(how: End): { token: string; end: () => void } {
+    const token = engine.createToken("agent-a", ["use"], TTL_MS);
+    const { jti } = engine.verifyToken(token);
+    return {
+      token,
+      end:
+        how === "revoked"
+          ? () => engine.revokeToken(jti)
+          : () => {
+              vi.useFakeTimers({ toFake: ["Date"] });
+              vi.setSystemTime(Date.now() + TTL_MS + 1_000);
+            },
+    };
+  }
+
+  function ask(
+    token: string,
+    path: string,
+    headers: Record<string, string> = {},
+  ): Promise<ProxyReply> {
+    return proxyRequest({
+      port,
+      path,
+      headers: { "proxy-authorization": `Bearer ${token}`, ...headers },
+    });
+  }
+
+  /** An answer as two of its kind compare: without its date and without what an own answer alone carries. */
+  function compared(reply: ProxyReply): unknown {
+    const headers = { ...reply.headers };
+    delete headers.date;
+    delete headers["cache-control"];
+    return { status: reply.status, headers, body: reply.body };
+  }
+
+  describe.each(requests)("%s outside a tunnel", (_title, path, headers, eventType, named) => {
+    it.each(ENDS)(
+      "under a token %s there is answered as the door answers that token, %s and %i, after one failed row of its call; reported once for both, no refusal charged, and a live token of its principal is served next",
+      async (how, code, status, message) => {
+        const { token, end } = endingToken(how);
+        expect(budget.spent(KEY)).toBe(false);
+
+        meanwhile = end;
+        const held = await ask(token, path(), headers);
+
+        expect(upstream.seen).toHaveLength(0);
+        expect(trailUnder(engine, "agent-a")).toStrictEqual([[eventType, false, code]]);
+        expect(held.status).toBe(status);
+        expect(held.headers).toMatchObject(CHALLENGES[status]);
+        expect(JSON.parse(held.body)).toStrictEqual({ error: code, message });
+        const fresh = await ask(token, path(), headers);
+        expect(compared(held)).toStrictEqual(compared(fresh));
+        expect(trailUnder(engine, "agent-a")).toHaveLength(1);
+        expect(reports).toStrictEqual([[code, status, { ...CALLER, ...named() }]]);
+        expect(charge).toHaveBeenCalledTimes(0);
+        expect(budget.spent(KEY)).toBe(false);
+        const live = engine.createToken("agent-a", ["use"]);
+        expect((await ask(live, path(), headers)).status).toBe(200);
+      },
+    );
+  });
+
+  it.each(requests.slice(1))(
+    "%s keeps an own answer's no-store where its token ended",
+    async (_title, path) => {
+      const { token, end } = endingToken("expired");
+
+      meanwhile = end;
+      const held = await ask(token, path());
+
+      expect(held.status).toBe(407);
+      expect(held.headers["cache-control"]).toBe("no-store");
+    },
+  );
+
+  it.each(ENDS)(
+    "a brokered request inside a tunnel under a token %s there is answered as the next request of that token inside one, %s and 401, and ends its tunnel, after one failed secret.use row; reported once for both, no refusal charged",
+    async (how, code, _status, message) => {
+      const { token, end } = endingToken(how);
+      const authority = `127.0.0.1:${upstream.port}`;
+      const opened = [];
+      for (let i = 0; i < 2; i++) {
+        const tunnel = await openTunnel({
+          port,
+          authority,
+          fields: fields(token),
+          ca: CA.rootPem,
+        });
+        expect(tunnel.established).toBe(ESTABLISHED);
+        opened.push(tunnel.socket as TLSSocket);
+      }
+      const [first, second] = opened as [TLSSocket, TLSSocket];
+      const request = `GET /user HTTP/1.1\r\nHost: ${authority}\r\nAuthorization: Bearer harpoc:gh-pat\r\n\r\n`;
+      const undated = (answer: string): string[] =>
+        answer.split("\r\n").filter((line) => !line.startsWith("Date: "));
+
+      meanwhile = end;
+      const closed = closeOf(first);
+      const held = undated(await answerInTunnel(first, request));
+
+      expect(upstream.seen).toHaveLength(0);
+      expect(trailUnder(engine, "agent-a")).toStrictEqual([
+        [AuditEventType.SECRET_USE, false, code],
+      ]);
+      expect(held[0]).toBe("HTTP/1.1 401 Unauthorized");
+      expect(held.filter((line) => /^(www|proxy)-authenticate: /i.test(line))).toStrictEqual([
+        'www-authenticate: Bearer realm="harpoc"',
+      ]);
+      expect(held).toContain("Connection: close");
+      expect(held.at(-1)).toBe(JSON.stringify({ error: code, message }));
+      await inTime(closed, "the tunnel did not close after its Connection: close");
+      expect(held).toStrictEqual(undated(await answerInTunnel(second, request)));
+      expect(trailUnder(engine, "agent-a")).toHaveLength(1);
+      expect(reports).toStrictEqual([
+        [code, 401, { ...CALLER, operation: `GET ${upstream.origin}`, handle: HANDLE }],
+      ]);
+      expect(charge).toHaveBeenCalledTimes(0);
+      expect(budget.spent(KEY)).toBe(false);
+    },
+  );
+
+  it("control: a brokered request whose grant is revoked there is a refusal of its caller: it charges, and the budget it spends refuses the principal's next request", async () => {
+    const token = engine.createToken("agent-a", ["use"]);
+
+    meanwhile = () => engine.revokePolicy(grantId);
+    const held = await ask(token, `/127.0.0.1:${upstream.port}/user`, BROKERED);
+
+    expect(held.status).toBe(404);
+    expect(JSON.parse(held.body)).toMatchObject({ error: ErrorCode.SECRET_NOT_FOUND });
+    expect(charge.mock.calls).toStrictEqual([[KEY]]);
+    expect(budget.spent(KEY)).toBe(true);
+    expect((await ask(token, `/127.0.0.1:${upstream.port}/plain`)).status).toBe(429);
   });
 });

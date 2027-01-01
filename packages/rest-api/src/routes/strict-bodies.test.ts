@@ -74,8 +74,7 @@ function createMockEngine() {
     getState: vi.fn().mockReturnValue("unlocked"),
     verifyToken: vi.fn().mockReturnValue(MOCK_TOKEN),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-1"),
-    updateCertificate: vi.fn().mockResolvedValue(undefined),
-    getCertificateStatus: vi.fn().mockReturnValue({ secret_id: "uuid-1" }),
+    updateCertificate: vi.fn().mockResolvedValue({ secret_id: "uuid-1" }),
     createSecret: vi.fn().mockResolvedValue({
       handle: "secret://k",
       status: "created",

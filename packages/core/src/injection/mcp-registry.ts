@@ -84,6 +84,25 @@ export interface McpRegistryOptions {
 }
 
 /**
+ * What tells a use that handed in its question, and no one else, that it is the older side: it
+ * read a state the store no longer holds, or an ending cut the connect it waited for. The engine
+ * judges the use again. Private to core: no error code, no text anyone reads.
+ */
+export class OlderStateSignal extends Error {
+  constructor() {
+    super("the use read an older state");
+  }
+}
+
+/** What holds a secret's slot: one connect, from its begin until its connection's end. */
+interface Slot {
+  readonly connect: Promise<McpConnectionEntry>;
+  entry?: McpConnectionEntry;
+  /** An ending took the slot from it, or it ended what it made at its own publish. */
+  cut: boolean;
+}
+
+/**
  * In-memory lifecycle table for downstream MCP servers (thesis §4.5.4):
  * spawn on first use, reuse across calls, terminate on session end — and,
  * on idleness: an entry no use has touched for the
@@ -94,7 +113,7 @@ export interface McpRegistryOptions {
  */
 export class McpConnectionRegistry {
   /** Coalesces concurrent first-use connects per secret. */
-  private readonly connections = new Map<string, Promise<McpConnectionEntry>>();
+  private readonly connections = new Map<string, Slot>();
   /** Ready entries, synchronously accessible for staleness checks and seal paths. */
   private readonly live = new Map<string, McpConnectionEntry>();
   /**
@@ -131,26 +150,29 @@ export class McpConnectionRegistry {
    * Concurrent callers coalesce onto the same connect; a failed connect frees
    * its own slot — never a successor's — so the next invocation retries fresh,
    * and a connect publishes only while the slot is still its own.
+   *
+   * `current` is the use's question: does the store still hold what the use
+   * read? Asked ahead of a join or a seat and once more where its own connect
+   * publishes, it answers false for the older side, which is then told by
+   * `OlderStateSignal`, as is a use whose connect an ending cut. A caller
+   * without it counts as current and never meets that signal.
    */
   async acquire(
     secretId: string,
     factory: () => Promise<McpConnectionEntry>,
+    current?: () => boolean,
   ): Promise<McpConnectionEntry> {
     if (this.closing || this.openCloses > 0) throw VaultError.vaultLocked();
+    if (current?.() === false) throw new OlderStateSignal();
     const existing = this.connections.get(secretId);
     if (existing) {
       const ready = this.live.get(secretId);
       if (ready) ready.lastUsedAt = Date.now();
-      return existing;
     }
-
-    const promise: Promise<McpConnectionEntry> = this.connect(secretId, factory, () => {
-      const seated = this.connections.get(secretId);
-      return seated !== undefined && seated !== promise;
-    });
-    this.connections.set(secretId, promise);
+    const slot = existing ?? this.seat(secretId, factory, current);
     try {
-      return await promise;
+      const entry = await slot.connect;
+      if (current === undefined || !slot.cut) return entry;
     } catch (err) {
       // Only this connect's own slot is freed. A `terminate`
       // that landed while the connect was in flight already deleted it, and
@@ -159,9 +181,23 @@ export class McpConnectionRegistry {
       // `handleClose`, through the other remover: the next call missed,
       // spawned a third child and overwrote `live`, leaving a
       // credential-bearing child in neither map.
-      if (this.connections.get(secretId) === promise) this.connections.delete(secretId);
-      throw err;
+      if (this.connections.get(secretId) === slot) this.connections.delete(secretId);
+      if (current === undefined || !slot.cut) throw err;
     }
+    throw new OlderStateSignal();
+  }
+
+  private seat(
+    secretId: string,
+    factory: () => Promise<McpConnectionEntry>,
+    current: (() => boolean) | undefined,
+  ): Slot {
+    const slot: Slot = {
+      connect: this.connect(secretId, factory, () => slot, current),
+      cut: false,
+    };
+    this.connections.set(secretId, slot);
+    return slot;
   }
 
   /**
@@ -171,17 +207,31 @@ export class McpConnectionRegistry {
    * keeps the NULL-principal shape.
    */
   async terminate(secretId: string, reason: string, attribution?: AuditAttribution): Promise<void> {
-    const promise = this.connections.get(secretId);
-    if (!promise) return;
+    const slot = this.connections.get(secretId);
+    if (!slot) return;
     this.connections.delete(secretId);
+    slot.cut = true;
 
     let entry: McpConnectionEntry;
     try {
-      entry = await promise;
+      entry = await slot.connect;
     } catch {
       return;
     }
     await this.terminateEntry(entry, reason, attribution);
+  }
+
+  /**
+   * `terminate` for that one entry: where the slot is no longer its own, another ending has it in
+   * hand, and what holds the slot now is its successor's — nothing is done.
+   */
+  async endEntry(
+    entry: McpConnectionEntry,
+    reason: string,
+    attribution?: AuditAttribution,
+  ): Promise<void> {
+    if (this.connections.get(entry.secretId)?.entry !== entry) return;
+    await this.terminate(entry.secretId, reason, attribution);
   }
 
   /**
@@ -193,9 +243,9 @@ export class McpConnectionRegistry {
     reason: string,
     attribution?: AuditAttribution,
   ): Promise<void> {
-    const promise = this.connections.get(secretId);
-    const entry = await promise?.catch(() => undefined);
-    if (entry?.transportKind !== "stdio" || this.connections.get(secretId) !== promise) return;
+    const slot = this.connections.get(secretId);
+    const entry = await slot?.connect.catch(() => undefined);
+    if (entry?.transportKind !== "stdio" || this.connections.get(secretId) !== slot) return;
     await this.terminate(secretId, reason, attribution);
   }
 
@@ -266,10 +316,12 @@ export class McpConnectionRegistry {
   private async connect(
     secretId: string,
     factory: () => Promise<McpConnectionEntry>,
-    superseded: () => boolean,
+    own: () => Slot,
+    current: (() => boolean) | undefined,
   ): Promise<McpConnectionEntry> {
     const generation = this.generation;
     const entry = await factory();
+    const slot = own();
     if (this.generation !== generation) {
       // The vault sealed (or the session ended) while this connect was in
       // flight. Tear the child down here — the same hard teardown the seal path
@@ -281,7 +333,8 @@ export class McpConnectionRegistry {
         vaultText`vault session ended while connecting`,
       );
     }
-    if (superseded()) {
+    const seated = this.connections.get(secretId);
+    if (seated !== undefined && seated !== slot) {
       // A `terminate` freed this connect's slot while it was in flight and a
       // later `acquire` seated a successor there, which completed first.
       // Publishing would overwrite the successor in `live` and
@@ -292,6 +345,12 @@ export class McpConnectionRegistry {
       // successor. An empty slot still publishes: the terminate that freed it
       // awaits this connect and closes it with its own row.
       this.killEntrySync(entry);
+      throw VaultError.mcpConnectFailed(serverOf(entry), vaultText`superseded while connecting`);
+    }
+    // Where an ending has cut the slot it awaits this connect and closes it with its own row.
+    if (!slot.cut && !this.holds(current, entry)) {
+      this.killEntrySync(entry);
+      slot.cut = true;
       throw VaultError.mcpConnectFailed(serverOf(entry), vaultText`superseded while connecting`);
     }
     entry.state = "ready";
@@ -318,9 +377,20 @@ export class McpConnectionRegistry {
       );
     }
     this.live.set(secretId, entry);
+    slot.entry = entry;
     this.ensureSweep();
 
     return entry;
+  }
+
+  /** The use's question at its publish; one that throws leaves no one else to end what was made. */
+  private holds(current: (() => boolean) | undefined, entry: McpConnectionEntry): boolean {
+    try {
+      return current?.() !== false;
+    } catch (err) {
+      this.killEntrySync(entry);
+      throw err;
+    }
   }
 
   private handleClose(secretId: string, entry: McpConnectionEntry): void {

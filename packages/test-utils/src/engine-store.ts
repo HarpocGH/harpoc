@@ -20,6 +20,32 @@ export function nonReadAuditCount(engine: object): number {
   return row.count;
 }
 
+/** Behind it the session file holds what the engine's last slide wrote (test seam — private method). */
+export function slideSettled(engine: object): Promise<void> {
+  return (engine as { settleSessionSlide(): Promise<void> }).settleSessionSlide();
+}
+
+/**
+ * Each row under `principal`, the newest first, as its type, its outcome and its code. A row under
+ * another principal or under none is not in it: a row that claims a whole trail reads that.
+ */
+export function trailUnder(
+  engine: {
+    queryAudit(options: object): {
+      principal_id: string | null;
+      event_type: AuditEventType;
+      success: boolean;
+      detail: Record<string, unknown> | null;
+    }[];
+  },
+  principal: string,
+): [type: AuditEventType, success: boolean, code: unknown][] {
+  return engine
+    .queryAudit({})
+    .filter((row) => row.principal_id === principal)
+    .map((row) => [row.event_type, row.success, row.detail?.error]);
+}
+
 /** The `secret.use` rows of the secret `handle` names. */
 export async function handleUseRows<Row>(
   engine: {

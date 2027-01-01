@@ -48,7 +48,13 @@ const STATUS: CertificateStatus = {
   key_class: "flagged",
 };
 
-const CALLER = { principal_type: "agent", principal_id: "agent-1", interface: "cli" };
+const CALLER = {
+  principal_type: "agent",
+  principal_id: "agent-1",
+  token_id: "jti-1",
+  token_expires_at: 2_000_000_000_000,
+  interface: "cli",
+};
 
 let spies: CliSpies;
 
@@ -63,8 +69,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
   vi.mocked(resolveSecretId).mockResolvedValue("secret-id-1");
-  mockEngine.updateCertificate.mockResolvedValue(undefined);
-  mockEngine.getCertificateStatus.mockReturnValue(STATUS);
+  mockEngine.updateCertificate.mockResolvedValue(STATUS);
   mockEngine.verifyToken.mockReturnValue(tokenFixture());
   spies = spyCli();
 });
@@ -84,11 +89,7 @@ describe("cert attach", () => {
       { renewed: false, handle: "secret://web" },
       undefined,
     );
-    expect(mockEngine.getCertificateStatus).toHaveBeenCalledWith(
-      "secret-id-1",
-      undefined,
-      "secret://web",
-    );
+    expect(mockEngine.getCertificateStatus).toHaveBeenCalledTimes(0);
     const printed = spies.stdout();
     expect(printed).toContain("secret://web");
     expect(printed).toContain("CN=fixture.example.com");
@@ -198,7 +199,7 @@ describe("cert attach", () => {
     },
   );
 
-  it("a token with 'rotate' attaches and threads the caller into the write and the status read", async () => {
+  it("a token with 'rotate' attaches, threads the caller into the write and prints its answer, with no status read", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["rotate"] }));
 
     await run(["secret://web", "--cert", CERT_PATH, "--token", "jwt-value"]);
@@ -217,11 +218,8 @@ describe("cert attach", () => {
       { renewed: false, handle: "secret://web" },
       CALLER,
     );
-    expect(mockEngine.getCertificateStatus).toHaveBeenCalledWith(
-      "secret-id-1",
-      CALLER,
-      "secret://web",
-    );
+    expect(mockEngine.getCertificateStatus).toHaveBeenCalledTimes(0);
+    expect(spies.stdout()).toContain("CN=fixture.example.com");
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 

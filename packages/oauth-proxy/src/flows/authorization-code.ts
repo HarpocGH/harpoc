@@ -74,12 +74,15 @@ export class AuthorizationCodeFlow {
 
   /**
    * Exchange the authorization code for tokens via POST to the token endpoint.
+   * `beforeRequest` is called in the turn of that POST; what it throws leaves as
+   * thrown, with nothing sent.
    */
   async handleCallback(
     code: string,
     config: OAuthProviderConfig,
     redirectUri: string,
     codeVerifier: string,
+    beforeRequest?: () => void,
   ): Promise<TokenExchangeResult> {
     const params = new URLSearchParams({
       grant_type: "authorization_code",
@@ -94,6 +97,7 @@ export class AuthorizationCodeFlow {
     applyTokenEndpointAuth(config, params, headers);
 
     const validated = await validateUrl(config.token_endpoint);
+    beforeRequest?.();
 
     let answer: PinnedAnswer;
     try {

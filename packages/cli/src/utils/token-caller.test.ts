@@ -60,6 +60,8 @@ describe("resolveTokenCaller", () => {
     expect(resolved?.caller).toEqual({
       principal_type: "agent",
       principal_id: "agent-1",
+      token_id: "jti-1",
+      token_expires_at: 2_000_000_000_000,
       project: "api",
       interface: "cli",
     });
@@ -199,7 +201,13 @@ describe("a scope refusal writes the engine's access.denied row", () => {
       reason: "permission",
       token: payload({ scope: ["use"] }),
       target: { permission: "read" as const, name: "db-key" },
-      caller: { principal_type: "agent", principal_id: "agent-1", interface: "cli" },
+      caller: {
+        principal_type: "agent",
+        principal_id: "agent-1",
+        token_id: "jti-1",
+        token_expires_at: 2_000_000_000_000,
+        interface: "cli",
+      },
     },
     {
       reason: "project",
@@ -208,6 +216,8 @@ describe("a scope refusal writes the engine's access.denied row", () => {
       caller: {
         principal_type: "agent",
         principal_id: "agent-1",
+        token_id: "jti-1",
+        token_expires_at: 2_000_000_000_000,
         project: "api",
         interface: "cli",
       },
@@ -219,6 +229,8 @@ describe("a scope refusal writes the engine's access.denied row", () => {
       caller: {
         principal_type: "agent",
         principal_id: "agent-1",
+        token_id: "jti-1",
+        token_expires_at: 2_000_000_000_000,
         secrets: ["db-*"],
         interface: "cli",
       },
@@ -240,7 +252,14 @@ describe("a scope refusal writes the engine's access.denied row", () => {
     );
     expect(engine.auditScopeRefusal.mock.calls).toEqual([
       [
-        { principal_type: "agent", principal_id: "agent-1", project: "api", interface: "cli" },
+        {
+          principal_type: "agent",
+          principal_id: "agent-1",
+          token_id: "jti-1",
+          token_expires_at: 2_000_000_000_000,
+          project: "api",
+          interface: "cli",
+        },
         "secret use",
         "permission",
       ],

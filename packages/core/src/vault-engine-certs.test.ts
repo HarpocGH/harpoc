@@ -23,7 +23,7 @@ import {
   VaultError,
   injectionPolicyInputSchema,
 } from "@harpoc/shared";
-import type { Permission, Secret } from "@harpoc/shared";
+import type { CallerContext, Permission, Secret } from "@harpoc/shared";
 import {
   atInfinity,
   expectAbsent,
@@ -2248,7 +2248,7 @@ describe("updateCertificate", () => {
       const atCap = fx("ec-key.pem").padEnd(MAX_PEM_TEXT_BYTES);
       replaceStoredKey(secretId, `${atCap} `);
       const before = storedCert(secretId);
-      const update = (): Promise<void> =>
+      const update = (): Promise<unknown> =>
         engine.updateCertificate(secretId, fx("ec-cert.pem"), undefined, { renewed });
 
       const err = await expectVaultError(update, ErrorCode.CERT_INVALID);
@@ -2868,7 +2868,7 @@ describe("updateCertificate: a re-key", () => {
     const rekeying = await secondEngine();
     const store = storeOf(engine);
     const transaction = store.transaction.bind(store);
-    let first: Promise<void> | undefined;
+    let first: Promise<unknown> | undefined;
     vi.spyOn(store, "transaction").mockImplementationOnce((run) => {
       // A re-key has no wait before its commit, so this one has committed when the call returns.
       first = rekeying.updateCertificate(secretId, fx("ec-cert.pem"), undefined, {
@@ -3006,6 +3006,561 @@ describe("updateCertificate: a re-key", () => {
       { success: false, detail: { action: "update_certificate", rekey: true } },
     ]);
   });
+});
+
+// ---------------------------------------------------------------------------
+// What updateCertificate answers
+// ---------------------------------------------------------------------------
+
+describe("updateCertificate answers the status it stored, from its own transaction", () => {
+  const caller: CallerContext = {
+    principal_type: PrincipalType.AGENT,
+    principal_id: "renewer",
+    interface: "cli",
+  };
+
+  beforeEach(async () => {
+    await engine.initVault("password");
+    registerAgents(engine, "renewer");
+  });
+
+  /** A certificate with its request, on which `renewer` holds `permissions`. */
+  async function granted(...permissions: Permission[]): Promise<string> {
+    const { secretId } = await engine.importCertificate("web", fx("rsa-key.pem"), {
+      certificatePem: fx("rsa-cert.pem"),
+      csrPem: fx("rsa-request.pem"),
+      acmeIssued: true,
+      autoRenew: true,
+      renewBeforeDays: 14,
+    });
+    engine.grantPolicy(
+      { secretId, principalType: PrincipalType.AGENT, principalId: "renewer", permissions },
+      "test-setup",
+    );
+    return secretId;
+  }
+
+  const readsOfStatus = (secretId: string): unknown[] =>
+    engine
+      .queryAudit({ secretId, eventType: AuditEventType.SECRET_READ })
+      .filter((row) => row.detail?.config === "certificate_status");
+
+  it.each([
+    { what: "an attach", certificate: "rsa-cert-renewed.pem", opts: undefined },
+    { what: "a renewal", certificate: "rsa-cert-renewed.pem", opts: { renewed: true } },
+    {
+      what: "a re-key",
+      certificate: "p384-cert.pem",
+      opts: {
+        renewed: true,
+        rekey: {
+          privateKeyPem: fx("p384-key.pem"),
+          csrPem: fx("p384-request.pem"),
+          acmeAccountJson: "{}",
+        },
+      },
+    },
+  ])(
+    "$what: what a status read answers behind it, with no row of a read",
+    async ({ certificate, opts }) => {
+      const secretId = await granted("rotate");
+
+      const answer = await engine.updateCertificate(
+        secretId,
+        fx(certificate),
+        undefined,
+        opts,
+        caller,
+      );
+
+      expect(readsOfStatus(secretId)).toEqual([]);
+      expect(answer.not_after).toBe(storedCert(secretId)?.not_after);
+      expect(answer).toStrictEqual(engine.getCertificateStatus(secretId));
+      expect(answer.auto_renew).toBe(true);
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The checks ahead of an ACME order
+// ---------------------------------------------------------------------------
+
+describe("assertCertificateUpdatable", () => {
+  const AGENT: CallerContext = {
+    principal_type: PrincipalType.AGENT,
+    principal_id: "renewer",
+    interface: "rest",
+  };
+  const HANDLE = "secret://web";
+
+  beforeEach(async () => {
+    await engine.initVault("password");
+    registerAgents(engine, "renewer");
+  });
+
+  function grant(secretId: string, ...permissions: Permission[]): void {
+    engine.grantPolicy(
+      { secretId, principalType: PrincipalType.AGENT, principalId: "renewer", permissions },
+      "test-setup",
+    );
+  }
+
+  const imported = async (): Promise<string> =>
+    (
+      await engine.importCertificate("web", fx("rsa-key.pem"), {
+        certificatePem: fx("rsa-cert.pem"),
+      })
+    ).secretId;
+
+  /** Every row since `mark`, oldest first. */
+  const rowsSince = (mark: number): unknown[] =>
+    engine
+      .queryAudit({})
+      .filter(({ id }) => id > mark)
+      .reverse()
+      .map((row) => [
+        row.event_type,
+        row.success,
+        row.secret_id,
+        row.principal_id,
+        row.detail as unknown,
+      ]);
+  const lastRow = (): number =>
+    storeOf(engine).db.prepare("SELECT MAX(id) FROM audit_log").pluck().get() as number;
+  const keyReads = (): string[] =>
+    decryptedAads().filter((aad) => aad.startsWith(AAD_CERT_PRIVATE_KEY("")));
+
+  it.each([
+    { held: [] as Permission[], code: ErrorCode.SECRET_NOT_FOUND, lacks: "rotate" },
+    { held: ["list"] as Permission[], code: ErrorCode.ACCESS_DENIED, lacks: "rotate" },
+    { held: ["read"] as Permission[], code: ErrorCode.ACCESS_DENIED, lacks: "rotate" },
+    { held: ["rotate"] as Permission[], code: ErrorCode.SECRET_NOT_FOUND, lacks: "read" },
+    { held: ["rotate", "list"] as Permission[], code: ErrorCode.ACCESS_DENIED, lacks: "read" },
+  ])(
+    "a holder of $held is refused $code for the want of $lacks, ahead of the decrypt of the stored key",
+    async ({ held, code, lacks }) => {
+      const secretId = await imported();
+      if (held.length > 0) grant(secretId, ...held);
+      const mark = lastRow();
+      resetDecrypted();
+
+      const err = await expectVaultError(
+        () => engine.assertCertificateUpdatable(secretId, {}, AGENT, HANDLE),
+        code,
+      );
+
+      expect(keyReads()).toEqual([]);
+      expect(err.message).toBe(
+        code === ErrorCode.SECRET_NOT_FOUND
+          ? `Secret not found: ${HANDLE}`
+          : `Access denied: Principal lacks '${lacks}' permission on this secret`,
+      );
+      expect(rowsSince(mark)).toStrictEqual([
+        [
+          AuditEventType.CERT_RENEW,
+          false,
+          secretId,
+          "renewer",
+          {
+            action: "acme_renew",
+            required_permission: lacks,
+            error: ErrorCode.ACCESS_DENIED,
+            interface: "rest",
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each([{ rekey: false }, { rekey: true }])(
+    "a revoked secret, one without a certificate and a Harpoc CA's are refused in the update's words ahead of the decrypt of the stored key, a re-key: $rekey",
+    async ({ rekey }) => {
+      const revoked = await imported();
+      await engine.revokeSecret(HANDLE);
+      await engine.createSecret({ name: "plain", type: SecretType.API_KEY });
+      const plain = await engine.resolveSecretId("secret://plain");
+      await engine.createProxyCa({
+        certPem: fx("proxy-ca-intermediate.pem"),
+        keyPem: fx("proxy-ca-intermediate-key.pem"),
+        rootPem: fx("proxy-ca-root.pem"),
+        hosts: ["api.github.com"],
+      });
+      const ca = await engine.resolveSecretId("secret://harpoc-ca");
+      const detail = { action: "acme_renew", ...(rekey ? { rekey: true } : {}) };
+      resetDecrypted();
+
+      for (const [secretId, code] of [
+        [revoked, ErrorCode.SECRET_REVOKED],
+        [plain, ErrorCode.CERT_NOT_CONFIGURED],
+        [ca, ErrorCode.INVALID_INPUT],
+      ] as const) {
+        const own = await expectVaultError(
+          () => engine.updateCertificate(secretId, fx("rsa-cert-renewed.pem")),
+          code,
+        );
+        const mark = lastRow();
+        const err = await expectVaultError(
+          () => engine.assertCertificateUpdatable(secretId, { rekey }),
+          code,
+        );
+        expect(err.message).toBe(own.message);
+        expect(rowsSince(mark)).toStrictEqual([
+          [AuditEventType.CERT_RENEW, false, secretId, null, { ...detail, error: code }],
+        ]);
+      }
+      expect(keyReads()).toEqual([]);
+    },
+  );
+
+  it("where it passes it writes no row of its own: a renewal leaves the trusted path's read of the stored key, a re-key nothing", async () => {
+    const secretId = await imported();
+    grant(secretId, "read", "rotate");
+    resetDecrypted();
+    const mark = lastRow();
+
+    await engine.assertCertificateUpdatable(secretId, { rekey: true }, AGENT, HANDLE);
+
+    expect(rowsSince(mark)).toEqual([]);
+    expect(keyReads()).toEqual([]);
+    const second = lastRow();
+
+    await engine.assertCertificateUpdatable(secretId, {}, AGENT, HANDLE);
+
+    expect(rowsSince(second)).toStrictEqual([
+      [AuditEventType.SECRET_READ, true, secretId, null, { config: "certificate_private_key" }],
+    ]);
+    expect(keyReads()).toEqual([AAD_CERT_PRIVATE_KEY(secretId)]);
+  });
+
+  it("an expired secret passes and its expiry is not stamped", async () => {
+    const secretId = await imported();
+    const db = new Database(dbPath);
+    try {
+      db.prepare("UPDATE secrets SET expires_at = 1 WHERE id = ?").run(secretId);
+    } finally {
+      db.close();
+    }
+
+    await engine.assertCertificateUpdatable(secretId, {});
+
+    expect(storedSecretStatus(secretId)).toBe("active");
+    expect(engine.queryAudit({ eventType: AuditEventType.SECRET_EXPIRE })).toEqual([]);
+  });
+
+  it("a stored grant that does not parse is VAULT_CORRUPTED without a row, as at the update", async () => {
+    const secretId = await imported();
+    grant(secretId, "read", "rotate");
+    storeOf(engine)
+      .db.prepare("UPDATE access_policies SET permissions = 'no list' WHERE secret_id = ?")
+      .run(secretId);
+
+    const asked = [
+      () => engine.assertCertificateUpdatable(secretId, {}, AGENT, HANDLE),
+      () =>
+        engine.updateCertificate(
+          secretId,
+          fx("rsa-cert-renewed.pem"),
+          undefined,
+          { renewed: true, handle: HANDLE },
+          AGENT,
+        ),
+    ];
+    const texts: string[] = [];
+    for (const call of asked) {
+      texts.push((await expectVaultError(call, ErrorCode.VAULT_CORRUPTED)).message);
+    }
+
+    expect(texts[0]).toBe(texts[1]);
+    expect(engine.queryAudit({ secretId, eventType: AuditEventType.CERT_RENEW })).toEqual([]);
+  });
+});
+
+describe("assertCertificateImportable", () => {
+  beforeEach(async () => {
+    await engine.initVault("password");
+  });
+
+  async function taken(status: "active" | "pending" | "expired" | "revoked"): Promise<void> {
+    await engine.createSecret({
+      name: "taken",
+      type: SecretType.API_KEY,
+      ...(status === "pending" ? {} : { value: new Uint8Array([1]) }),
+    });
+    if (status === "revoked") await engine.revokeSecret("secret://taken");
+    if (status === "expired") {
+      storeOf(engine).db.prepare("UPDATE secrets SET status = 'expired', expires_at = 1").run();
+    }
+  }
+
+  const ASKS: {
+    what: string;
+    asked: { name: string; project?: string; renewBeforeDays?: number };
+    holder?: "active" | "pending" | "expired";
+    code: ErrorCode;
+  }[] = [
+    {
+      what: "renewBeforeDays 0",
+      asked: { name: "web", renewBeforeDays: 0 },
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "renewBeforeDays 366",
+      asked: { name: "web", renewBeforeDays: 366 },
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "renewBeforeDays 1.5",
+      asked: { name: "web", renewBeforeDays: 1.5 },
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "renewBeforeDays NaN",
+      asked: { name: "web", renewBeforeDays: Number.NaN },
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "a name with a blank",
+      asked: { name: "no name" },
+      code: ErrorCode.INVALID_SECRET_NAME,
+    },
+    { what: "an empty name", asked: { name: "" }, code: ErrorCode.INVALID_SECRET_NAME },
+    {
+      what: "a name of 256 characters",
+      asked: { name: "n".repeat(256) },
+      code: ErrorCode.INVALID_SECRET_NAME,
+    },
+    {
+      what: "a project with a blank",
+      asked: { name: "web", project: "no project" },
+      code: ErrorCode.INVALID_PROJECT_NAME,
+    },
+    {
+      what: "a name an active secret holds",
+      asked: { name: "taken" },
+      holder: "active",
+      code: ErrorCode.DUPLICATE_SECRET,
+    },
+    {
+      what: "a name a pending secret holds",
+      asked: { name: "taken" },
+      holder: "pending",
+      code: ErrorCode.DUPLICATE_SECRET,
+    },
+    {
+      what: "a name an expired secret holds",
+      asked: { name: "taken" },
+      holder: "expired",
+      code: ErrorCode.DUPLICATE_SECRET,
+    },
+    {
+      what: "renewBeforeDays and the name",
+      asked: { name: "no name", renewBeforeDays: 0 },
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "renewBeforeDays and the project",
+      asked: { name: "web", project: "no project", renewBeforeDays: 0 },
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "renewBeforeDays and a taken name",
+      asked: { name: "taken", renewBeforeDays: 0 },
+      holder: "active",
+      code: ErrorCode.INVALID_INPUT,
+    },
+    {
+      what: "the name and the project",
+      asked: { name: "no name", project: "no project" },
+      code: ErrorCode.INVALID_SECRET_NAME,
+    },
+    {
+      what: "the project, the name taken outside it",
+      asked: { name: "taken", project: "no project" },
+      holder: "active",
+      code: ErrorCode.INVALID_PROJECT_NAME,
+    },
+  ];
+
+  it.each(ASKS)(
+    "$what: $code in the import's own words and order, one failed cert.issue row with the name as given",
+    async ({ asked, holder, code }) => {
+      if (holder !== undefined) await taken(holder);
+      const { project, ...rest } = asked;
+
+      const err = await expectVaultError(() => engine.assertCertificateImportable(asked), code);
+      const own = await expectVaultError(
+        () =>
+          engine.importCertificate(
+            asked.name,
+            fx("rsa-key.pem"),
+            { certificatePem: fx("rsa-cert.pem"), renewBeforeDays: rest.renewBeforeDays },
+            project,
+          ),
+        code,
+      );
+
+      expect(err.message).toBe(own.message);
+      expect(
+        engine
+          .queryAudit({ eventType: AuditEventType.CERT_ISSUE })
+          .reverse()
+          .map(({ success, secret_id, detail }) => [success, secret_id, detail]),
+      ).toStrictEqual([
+        [false, null, { name: asked.name, action: "acme_issue", error: code }],
+        [false, null, { name: asked.name, action: "import_certificate", error: code }],
+      ]);
+      expect(
+        engine.queryAudit({ eventType: AuditEventType.VAULT_READ }).map((row) => row.detail),
+      ).not.toContainEqual(expect.objectContaining({ operation: "acme_issue" }));
+    },
+  );
+
+  it.each([
+    { what: "a name nobody holds", asked: { name: "web", renewBeforeDays: 365 } },
+    { what: "a name a revoked secret holds", asked: { name: "taken" } },
+    { what: "a name held outside the project", asked: { name: "elsewhere", project: "web" } },
+  ])(
+    "$what passes with the row of its read under the caller, and stores nothing",
+    async ({ asked }) => {
+      await taken("revoked");
+      await engine.createSecret({ name: "elsewhere", type: SecretType.API_KEY });
+      const before = storedIds();
+      const caller: CallerContext = {
+        principal_type: PrincipalType.AGENT,
+        principal_id: "issuer",
+        interface: "cli",
+      };
+
+      await engine.assertCertificateImportable(asked, caller);
+
+      const rows = engine
+        .queryAudit({ eventType: AuditEventType.VAULT_READ })
+        .filter((row) => row.principal_id === "issuer")
+        .map(({ success, secret_id, detail }) => [success, secret_id, detail]);
+      expect(rows).toStrictEqual([
+        [true, null, { operation: "acme_issue", found: false, interface: "cli" }],
+      ]);
+      expect(engine.queryAudit({ eventType: AuditEventType.CERT_ISSUE })).toEqual([]);
+      expect(storedIds()).toEqual(before);
+    },
+  );
+});
+
+describe("auditCertificateFailure", () => {
+  const SEEN = "zq-order-text-marker";
+  const ISSUER: CallerContext = {
+    principal_type: PrincipalType.AGENT,
+    principal_id: "issuer",
+    interface: "cli",
+    remote_address: "203.0.113.9",
+  };
+  let secretId: string;
+
+  beforeEach(async () => {
+    await engine.initVault("password");
+    ({ secretId } = await engine.importCertificate("web", fx("rsa-key.pem"), {
+      certificatePem: fx("rsa-cert.pem"),
+    }));
+  });
+
+  type Operation = Parameters<VaultEngine["auditCertificateFailure"]>[0];
+  const OPERATIONS: {
+    what: string;
+    operation: () => Operation;
+    type: AuditEventType;
+    on: () => string | null;
+    detail: Record<string, unknown>;
+  }[] = [
+    {
+      what: "an issuance",
+      operation: () => ({ kind: "issue", name: "no name", project: SEEN }),
+      type: AuditEventType.CERT_ISSUE,
+      on: () => null,
+      detail: { name: "no name", action: "acme_issue" },
+    },
+    {
+      what: "a renewal",
+      operation: () => ({ kind: "renew", secretId }),
+      type: AuditEventType.CERT_RENEW,
+      on: () => secretId,
+      detail: { action: "acme_renew" },
+    },
+    {
+      what: "a re-key",
+      operation: () => ({ kind: "rekey", secretId }),
+      type: AuditEventType.CERT_RENEW,
+      on: () => secretId,
+      detail: { action: "acme_renew", rekey: true },
+    },
+  ];
+  const ERRORS: { error: string; thrown: unknown; code: ErrorCode }[] = [
+    {
+      error: "a VaultError",
+      thrown: VaultError.pqKeyExchangeRequired("context"),
+      code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    },
+    {
+      error: "an error of another make",
+      thrown: Object.assign(new TypeError(SEEN), { code: SEEN, name: SEEN }),
+      code: ErrorCode.INTERNAL_ERROR,
+    },
+    { error: "a text", thrown: SEEN, code: ErrorCode.INTERNAL_ERROR },
+  ];
+
+  const lastRow = (): number => engine.queryAudit({ limit: 1 })[0]?.id as number;
+
+  it.each(OPERATIONS.flatMap((operation) => ERRORS.map((error) => ({ ...operation, ...error }))))(
+    "$what that ended with $error: one failed $type row that holds the code $code alone, under the caller",
+    ({ operation, type, on, detail, thrown, code }) => {
+      const before = lastRow();
+
+      engine.auditCertificateFailure(operation(), thrown, ISSUER);
+      engine.auditCertificateFailure(operation(), thrown);
+
+      expect(
+        engine
+          .queryAudit({ excludeEventType: AuditEventType.VAULT_READ })
+          .filter(({ id }) => id > before)
+          .reverse()
+          .map((row) => [
+            row.event_type,
+            row.success,
+            row.secret_id,
+            row.principal_type,
+            row.principal_id,
+            row.ip_address,
+            row.detail,
+          ]),
+      ).toStrictEqual([
+        [
+          type,
+          false,
+          on(),
+          PrincipalType.AGENT,
+          "issuer",
+          "203.0.113.9",
+          { ...detail, error: code, interface: "cli" },
+        ],
+        [type, false, on(), null, null, null, { ...detail, error: code }],
+      ]);
+    },
+  );
+
+  it.each(OPERATIONS)(
+    "$what on a sealed vault is refused VAULT_LOCKED, no row written",
+    async ({ operation, type }) => {
+      const asked = operation();
+      await engine.lock();
+
+      await expectVaultError(
+        () => engine.auditCertificateFailure(asked, VaultError.certAcmeFailed("no order")),
+        ErrorCode.VAULT_LOCKED,
+      );
+
+      await engine.unlock("password");
+      expect(engine.queryAudit({ eventType: type }).filter((row) => !row.success)).toEqual([]);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

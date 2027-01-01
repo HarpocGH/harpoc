@@ -7,7 +7,13 @@ export { atInfinity, overPublicKey } from "./public-key-over.js";
 export { rsaKeyThatCannotSign } from "./rsa-key-that-cannot-sign.js";
 export { watchKeyDetails } from "./watch-key-details.js";
 export { registerAgents } from "./engine-agents.js";
-export { handleUseRows, nonReadAuditCount, storeDbOf } from "./engine-store.js";
+export {
+  handleUseRows,
+  nonReadAuditCount,
+  slideSettled,
+  storeDbOf,
+  trailUnder,
+} from "./engine-store.js";
 export { gitEnv } from "./git-env.js";
 export { isAlive, leashedHold, untilGone } from "./held-processes.js";
 export { canon, keyNeedles } from "./key-needles.js";

@@ -205,10 +205,11 @@ function killTree(child: ChildProcess, treeKill: TreeKillMechanism | undefined):
 }
 
 /**
- * Lets this process end though a descendant still holds the settled child's streams. They stay
- * open and are read on: destroyed, they would fail that descendant's writes while a daemon runs.
+ * Lets this process end though a descendant still holds a settled or ended child's streams. They
+ * stay open and are read on: destroyed, they would fail that descendant's writes while a daemon
+ * runs.
  */
-function unrefChild(child: ChildProcess): void {
+export function unrefChild(child: ChildProcess): void {
   child.unref();
   // The declared stream types leave out that a piped stream is a socket, and its `unref`.
   for (const stream of [child.stdin, child.stdout, child.stderr] as (Socket | null)[]) {

@@ -256,6 +256,8 @@ describe("secret routes", () => {
     const ROTATE_CALLER = {
       principal_type: "agent",
       principal_id: "test-agent",
+      token_id: MOCK_TOKEN.jti,
+      token_expires_at: MOCK_TOKEN.exp * 1000,
       interface: "rest",
     };
 

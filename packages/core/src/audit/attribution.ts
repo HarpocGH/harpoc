@@ -10,6 +10,11 @@ import type { AuditLogOptions } from "./audit-logger.js";
 
 export interface UseMark {
   recorded: boolean;
+  /**
+   * What ended the use, its own row written or not: the logger answers a later `secret.use` row of
+   * the use with it, so that the call names the cause, not what its context made of the abort.
+   */
+  ending?: VaultError;
 }
 
 /**
@@ -72,6 +77,12 @@ export function attributionUnderPolicy(
   policy: Pick<InjectionPolicy, "pq_key_exchange">,
 ): AuditAttribution | undefined {
   return policy.pq_key_exchange ? { ...attribution, pq_key_exchange: true } : attribution;
+}
+
+export function withoutUse(attribution: AuditAttribution): AuditAttribution {
+  const unmarked = { ...attribution };
+  delete unmarked.use;
+  return unmarked;
 }
 
 /**

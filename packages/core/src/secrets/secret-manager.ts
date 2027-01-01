@@ -79,10 +79,14 @@ export class SecretManager {
    * be addressed by `secret_id`) so the engine's audit row commits atomically
    * with the secret row — a crash cannot yield a created-but-unaudited secret,
    * and a failed audit write rolls the create back.
+   *
+   * `onBegin` runs as that transaction's first statement, ahead of the duplicate
+   * check: what it throws is answered in place of `DUPLICATE_SECRET`.
    */
   async createSecret(
     input: CreateSecretInput,
     onCommit?: (result: CreateSecretResponse, secretId: string) => undefined,
+    onBegin?: () => undefined,
   ): Promise<CreateSecretResponse> {
     const { name, type, project, value, expiresAt } = input;
     assertExpiresAt(expiresAt);
@@ -172,6 +176,7 @@ export class SecretManager {
     // surfaces as a UNIQUE constraint, mapped to DUPLICATE_SECRET here.
     try {
       this.store.transaction(() => {
+        onBegin?.();
         this.assertNoDuplicateByHmac(nameHmac, name);
         this.store.insertSecret(secret);
         onCommit?.(response, id);
@@ -287,14 +292,15 @@ export class SecretManager {
    * Get the decrypted secret value. NEVER return this to the LLM.
    *
    * `onResolved` reports the resolved secret id (see getSecretInfo) — it fires
-   * before the usability check, so a denial row can carry the id too.
+   * before the usability check, so a denial row can carry the id too — and the
+   * row the value is then read from.
    */
   async getSecretValue(
     handle: string,
-    onResolved?: (secretId: string) => void,
+    onResolved?: (secretId: string, secret?: Secret) => void,
   ): Promise<Uint8Array> {
     const secret = await this.resolveHandleToSecret(handle);
-    onResolved?.(secret.id);
+    onResolved?.(secret.id, secret);
     // Refused here, the narrowest point both the read and the use path share,
     // so it lands before the DEK is unwrapped and before any injector work
     // begins — otherwise every generic value path would hand out or inject a
