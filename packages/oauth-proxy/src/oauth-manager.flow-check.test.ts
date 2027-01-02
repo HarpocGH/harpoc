@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { pinnedPost, validateUrl, VaultEngine } from "@harpoc/core";
 import {
   AuditEventType,
@@ -16,9 +16,11 @@ import { CallbackServer } from "./callback-server.js";
 import { OAuthManager } from "./oauth-manager.js";
 import type { OAuthManagerOptions } from "./oauth-manager.js";
 import {
+  answered,
   authCodeConfig,
   clientCredentialsConfig,
   defaultTokenHandler,
+  deferred,
   deviceAnswerHandler,
   deviceCodeConfig,
   fakeEngineManager,
@@ -179,16 +181,16 @@ async function secondEngine(): Promise<VaultEngine> {
   return other;
 }
 
-/** The token endpoint keeps each request open until the row answers it. */
-function holdRequests(): { held: () => number; answer: (handler: Handler) => void } {
+/** The token endpoint keeps each request open until the row answers it; `arrived` settles as the first comes in. */
+function holdRequests(): { arrived: Promise<void>; answer: (handler: Handler) => void } {
   const open: { req: Parameters<Handler>[0]; res: ServerResponse }[] = [];
-  let held = 0;
+  const arrived = deferred();
   tokenHandler = (req, res) => {
-    held += 1;
     open.push({ req, res });
+    arrived.resolve();
   };
   return {
-    held: () => held,
+    arrived: arrived.promise,
     answer: (handler) => {
       for (const { req, res } of open.splice(0)) handler(req, res);
     },
@@ -196,8 +198,9 @@ function holdRequests(): { held: () => number; answer: (handler: Handler) => voi
 }
 
 /** The same for the next lookup of the token endpoint's address, which each flow awaits ahead of its request. */
-function holdValidation(): { entered: () => boolean; release: () => void } {
+function holdValidation(): { entered: Promise<void>; release: () => void } {
   let release: (() => void) | undefined;
+  const entered = deferred();
   const real = vi.mocked(validateUrl).getMockImplementation() as typeof validateUrl;
   const tokenUrl = endpoints.tokenUrl();
   vi.mocked(validateUrl).mockImplementation(async (url, ...rest) => {
@@ -205,15 +208,33 @@ function holdValidation(): { entered: () => boolean; release: () => void } {
     if (url === tokenUrl) {
       await new Promise<void>((resolve) => {
         release = resolve;
+        entered.resolve();
       });
     }
     return validated;
   });
+  const restore = (): void => {
+    vi.mocked(validateUrl).mockImplementation(real);
+    release?.();
+  };
+  onTestFinished(restore);
+  return { entered: entered.promise, release: restore };
+}
+
+/** The token endpoint answers each request with `answer`; `further(count)` settles once that many more have come in. */
+function countRequests(answer: Handler): { further: (count: number) => Promise<void> } {
+  let due = 0;
+  let reached = deferred();
+  tokenHandler = (req, res) => {
+    due -= 1;
+    if (due === 0) reached.resolve();
+    answer(req, res);
+  };
   return {
-    entered: () => release !== undefined,
-    release: () => {
-      vi.mocked(validateUrl).mockImplementation(real);
-      release?.();
+    further: (count) => {
+      due = count;
+      reached = deferred();
+      return reached.promise;
     },
   };
 }
@@ -299,7 +320,7 @@ describe("a flow ahead of its request", () => {
   it("each device poll asks: a revoke between two polls leaves the second unsent", async () => {
     const requests = holdRequests();
     const { secretId, completion } = await (GRANTS[1] as (typeof GRANTS)[number]).run(managed());
-    await vi.waitFor(() => expect(requests.held()).toBe(1));
+    await requests.arrived;
 
     await engine.revokeSecret(HANDLE);
     requests.answer(pendingAnswer);
@@ -381,7 +402,7 @@ describe("a flow ahead of its request", () => {
         const manager = managed();
         const validation = holdValidation();
         const { completion } = await entry.run(manager);
-        await vi.waitFor(() => expect(validation.entered()).toBe(true));
+        await validation.entered;
 
         await end(manager);
         validation.release();
@@ -545,6 +566,7 @@ describe("the sweep over the live flows", () => {
   it("a predecessor superseded in its own manager polls on unasked, with no row and no report, until the restart ends it", async () => {
     let starts = 0;
     let answerRestart: (() => void) | undefined;
+    const asked = deferred();
     deviceHandler = (req, res) => {
       starts += 1;
       if (starts === 1) {
@@ -554,18 +576,21 @@ describe("the sweep over the live flows", () => {
       answerRestart = () => {
         deviceAnswerHandler()(req, res);
       };
+      asked.resolve();
     };
-    tokenHandler = pendingAnswer;
+    const polls = countRequests(pendingAnswer);
     const manager = managed();
     const first = await manager.startDeviceCode(NAME, deviceConfig());
     const secretId = secretIdNow(engine);
 
     const restart = manager.startDeviceCode(NAME, deviceConfig());
-    await vi.waitFor(() => expect(answerRestart === undefined).toBe(false));
+    await asked.promise;
     const before = posts;
-    await vi.waitFor(() => expect(posts).toBeGreaterThan(before + 2));
+    await polls.further(3);
+    expect(posts).toBeGreaterThan(before + 2);
     sweep(2);
-    await vi.waitFor(() => expect(posts).toBeGreaterThan(before + 5));
+    await polls.further(3);
+    expect(posts).toBeGreaterThan(before + 5);
     expect(callbackRows(secretId)).toEqual([]);
 
     answerRestart?.();
@@ -583,18 +608,20 @@ describe("the sweep over the live flows", () => {
     {
       what: "a completed flow",
       end: async () => undefined,
+      writes: "completeOAuthFlow" as const,
       code: undefined,
       rows: [expect.objectContaining({ success: true })],
     },
     {
       what: "a flow refused ahead of its exchange",
       end: () => engine.revokeSecret(HANDLE),
+      writes: "assertFlowPending" as const,
       code: ErrorCode.SECRET_REVOKED,
       rows: [REVOKED_ROW],
     },
   ])(
     "$what whose listener is still closing gets no row from a late sweep",
-    async ({ end, code, rows }) => {
+    async ({ end, writes, code, rows }) => {
       let release: () => void = () => undefined;
       const closing = new Promise<void>((resolve) => {
         release = resolve;
@@ -606,25 +633,26 @@ describe("the sweep over the live flows", () => {
         await closing;
         return realStop.call(this);
       });
-      try {
-        const manager = managed();
-        const start = await manager.startAuthorizationCodeDeferred(NAME, codeConfig());
-        await end();
-        await redirect(start.authUrl);
-        await vi.waitFor(() => expect(callbackRows(start.secretId)).toHaveLength(1));
-
-        sweep(2);
-
-        expect(callbackRows(start.secretId)).toEqual(rows);
-        release();
-        if (code === undefined) await expect(start.completion).resolves.toBeUndefined();
-        else await endedBy(start.completion, code);
-        await flushed();
-        expect(told).toHaveLength(code === undefined ? 0 : 1);
-      } finally {
+      onTestFinished(() => {
         release();
         stop.mockRestore();
-      }
+      });
+      const manager = managed();
+      const start = await manager.startAuthorizationCodeDeferred(NAME, codeConfig());
+      await end();
+      const written = answered(engine, writes);
+      await redirect(start.authUrl);
+      await written;
+      expect(callbackRows(start.secretId)).toHaveLength(1);
+
+      sweep(2);
+
+      expect(callbackRows(start.secretId)).toEqual(rows);
+      release();
+      if (code === undefined) await expect(start.completion).resolves.toBeUndefined();
+      else await endedBy(start.completion, code);
+      await flushed();
+      expect(told).toHaveLength(code === undefined ? 0 : 1);
     },
   );
 
@@ -654,22 +682,25 @@ describe("the sweep over the live flows", () => {
       const fake = makeFakeEngine();
       let finish: () => void = () => undefined;
       let asked: number | undefined;
+      const completing = deferred();
       fake.completeOAuthFlow.mockImplementation(() => {
         sweep();
         asked = fake.assertFlowPending.mock.calls.length;
+        completing.resolve();
         return new Promise<void>((resolve) => {
           finish = resolve;
         });
       });
 
       await start(onFake(fake));
-      await vi.waitFor(() => expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(1));
+      await completing.promise;
       sweep(2);
 
       expect([asked, fake.assertFlowPending.mock.calls.length]).toEqual([1, 1]);
       finish();
       await flushed();
       expect(vi.getTimerCount()).toBe(0);
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -809,7 +840,7 @@ describe("a flow that was ended", () => {
     async ({ run, reports }) => {
       const requests = holdRequests();
       const { secretId, completion } = await run(managed());
-      await vi.waitFor(() => expect(requests.held()).toBe(1));
+      await requests.arrived;
       await engine.revokeSecret(HANDLE);
 
       sweep();
@@ -823,6 +854,7 @@ describe("a flow that was ended", () => {
       expect(statusOf(secretId)).toEqual({ status: "revoked", token: null });
       expect(callbackRows(secretId)).toEqual([REVOKED_ROW]);
       expect(told).toEqual(Array.from({ length: reports }, () => ({ secretId, err })));
+      expect(posts).toBe(1);
     },
   );
 
@@ -832,7 +864,7 @@ describe("a flow that was ended", () => {
       const requests = holdRequests();
       const manager = managed();
       const { secretId, completion } = await run(manager);
-      await vi.waitFor(() => expect(requests.held()).toBe(1));
+      await requests.arrived;
 
       expect(manager.cancelFlow(secretId)).toBe(true);
       requests.answer(defaultTokenHandler);
@@ -843,13 +875,14 @@ describe("a flow that was ended", () => {
       expect(statusOf(secretId)).toEqual({ status: "pending", token: null });
       expect(callbackRows(secretId)).toEqual([]);
       expect(told).toEqual([]);
+      expect(posts).toBe(1);
     },
   );
 
   it("a lock while a poll is out: the completion refuses the tokens, with no row", async () => {
     const requests = holdRequests();
     const { secretId, completion } = await (GRANTS[1] as (typeof GRANTS)[number]).run(managed());
-    await vi.waitFor(() => expect(requests.held()).toBe(1));
+    await requests.arrived;
     await engine.lock();
     const before = trailLength();
     const completed = vi.spyOn(engine, "completeOAuthFlow");
@@ -862,6 +895,7 @@ describe("a flow that was ended", () => {
     expect(statusOf(secretId)).toEqual({ status: "pending", token: null });
     expect(trailLength()).toBe(before);
     expect(told).toEqual([{ secretId, err }]);
+    expect(posts).toBe(1);
   });
 
   it("a cancel in the turn of the ending does not silence it", async () => {
@@ -878,21 +912,22 @@ describe("a flow that was ended", () => {
   });
 
   it("a code flow ended inside its bind window: the listener goes as it is bound, and the completion holds the refusal", async () => {
-    const { startSpy, releaseBind } = gateCallbackServerStart();
-    try {
-      const starting = managed().startAuthorizationCodeDeferred(NAME, codeConfig());
-      await vi.waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
-      await engine.revokeSecret(HANDLE);
-      sweep();
+    const { startSpy, entered, releaseBind } = gateCallbackServerStart();
+    onTestFinished(() => {
       releaseBind();
-
-      const start = await starting;
-      await endedBy(start.completion, ErrorCode.SECRET_REVOKED);
-      await expectClosed(start.authUrl);
-      expect(callbackRows(start.secretId)).toEqual([REVOKED_ROW]);
-    } finally {
       startSpy.mockRestore();
-    }
+    });
+    const starting = managed().startAuthorizationCodeDeferred(NAME, codeConfig());
+    await entered;
+    await engine.revokeSecret(HANDLE);
+    sweep();
+    releaseBind();
+
+    const start = await starting;
+    await endedBy(start.completion, ErrorCode.SECRET_REVOKED);
+    await expectClosed(start.authUrl);
+    expect(callbackRows(start.secretId)).toEqual([REVOKED_ROW]);
+    expect(startSpy).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -902,14 +937,16 @@ describe("a flow that was ended", () => {
     "a device flow ended while its start is out holds the refusal where the start $what",
     async ({ answer }) => {
       let release: (() => void) | undefined;
+      const asked = deferred();
       deviceHandler = (req, res) => {
         release = () => {
           answer(req, res);
         };
+        asked.resolve();
       };
       const starting = managed().startDeviceCode(NAME, deviceConfig());
       starting.catch(() => undefined);
-      await vi.waitFor(() => expect(release === undefined).toBe(false));
+      await asked.promise;
       const secretId = secretIdNow(engine);
       await engine.revokeSecret(HANDLE);
       sweep();

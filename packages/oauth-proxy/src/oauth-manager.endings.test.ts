@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { VaultEngine } from "@harpoc/core";
 import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
@@ -9,9 +9,11 @@ import { CallbackServer } from "./callback-server.js";
 import { OAuthManager } from "./oauth-manager.js";
 import type { OAuthManagerOptions } from "./oauth-manager.js";
 import {
+  answered,
   authCodeConfig,
   clientCredentialsConfig,
   defaultTokenHandler,
+  deferred,
   deviceAnswerHandler,
   deviceCodeConfig,
   fakeEngineManager,
@@ -156,15 +158,17 @@ async function codeFlow(
 const deviceFlow = async (manager: OAuthManager, config = deviceConfig()): Promise<void> =>
   (await manager.startDeviceCode(NAME, config)).completion;
 
-/** The next request the token endpoint keeps open. */
-function heldRequest(): { held: () => boolean; answer: (handler: Handler) => void } {
+/** The next request the token endpoint keeps open; `arrived` settles as it comes in. */
+function heldRequest(): { arrived: Promise<void>; answer: (handler: Handler) => void } {
   let release: ((handler: Handler) => void) | undefined;
+  const arrived = deferred();
   tokenHandler = (req, res) => {
     release = (handler) => {
       handler(req, res);
     };
+    arrived.resolve();
   };
-  return { held: () => release !== undefined, answer: (handler) => release?.(handler) };
+  return { arrived: arrived.promise, answer: (handler) => release?.(handler) };
 }
 
 interface Ending {
@@ -355,7 +359,7 @@ describe("an end of the flow's own", () => {
   it("the row names the status the secret has by then: a revoke while the exchange is refused", async () => {
     const request = heldRequest();
     const flow = endOf(codeFlow(managed()));
-    await vi.waitFor(() => expect(request.held()).toBe(true));
+    await request.arrived;
     await engine.revokeSecret(HANDLE);
     request.answer(refusal("invalid_grant"));
 
@@ -392,66 +396,86 @@ describe("an end of the flow's own", () => {
       await closing;
       return realStop.call(this);
     });
-    try {
-      tokenHandler = refusal("invalid_grant");
-      const manager = managed();
-      const flow = endOf(codeFlow(manager));
-      await vi.waitFor(() => expect(posts).toBe(1));
-      await vi.waitFor(() => expect(rowsOf(secretIdNow(engine))).toHaveLength(1));
-      await engine.revokeSecret(HANDLE);
-
-      sweep(2);
-      manager.cancelPendingFlows();
-      close();
-
-      const { err, rows } = await flow;
-      expect(err.code).toBe(ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED);
-      expect(rows).toEqual([failedRow("exchange", ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED)]);
-      await flushed();
-      expect(told).toHaveLength(1);
-    } finally {
+    onTestFinished(() => {
       close();
       stop.mockRestore();
-    }
+    });
+    tokenHandler = refusal("invalid_grant");
+    const manager = managed();
+    const written = answered(engine, "auditOAuthFlowFailure");
+    const flow = endOf(codeFlow(manager));
+    flow.catch(() => undefined);
+    await written;
+    expect(posts).toBe(1);
+    expect(rowsOf(secretIdNow(engine))).toHaveLength(1);
+    await engine.revokeSecret(HANDLE);
+
+    sweep(2);
+    manager.cancelPendingFlows();
+    close();
+
+    const { err, rows } = await flow;
+    expect(err.code).toBe(ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED);
+    expect(rows).toEqual([failedRow("exchange", ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED)]);
+    await flushed();
+    expect(told).toHaveLength(1);
   });
 });
 
 describe("a browser that fails to open behind another end", () => {
   /** A blocking start whose browser fails once the row lets it. */
-  function blocking(manager: OAuthManager): { url: () => string; fail: () => void } {
+  function blocking(manager: OAuthManager): {
+    url: () => string;
+    opened: Promise<void>;
+    fail: () => void;
+  } {
     let url = "";
     let fail: () => void = () => undefined;
+    const opened = deferred();
     (manager as unknown as { openBrowser: (url: string) => Promise<void> }).openBrowser = (
-      opened,
+      address,
     ) => {
-      url = opened;
+      url = address;
+      opened.resolve();
       return new Promise((_, reject) => {
         fail = () => {
           reject(new Error("no display"));
         };
       });
     };
-    return { url: () => url, fail: () => fail() };
+    return { url: () => url, opened: opened.promise, fail: () => fail() };
   }
 
   it("a flow that timed out meanwhile keeps its one row", async () => {
-    const manager = managed({ callbackTimeoutMs: 20 });
+    const reported = deferred();
+    const manager = managed({
+      callbackTimeoutMs: 20,
+      onBackgroundFlowError: (secretId, err) => {
+        told.push({ secretId, err });
+        reported.resolve();
+      },
+    });
     const browser = blocking(manager);
     const flow = endOf(manager.startAuthorizationCode(NAME, codeConfig()));
-    await vi.waitFor(() => expect(told).toHaveLength(1));
+    await reported.promise;
 
     browser.fail();
 
     expect((await flow).rows).toEqual([failedRow("callback", ErrorCode.OAUTH_CALLBACK_TIMEOUT)]);
+    await flushed();
+    expect(told).toHaveLength(1);
   });
 
   it("a flow that completed meanwhile gets no failed row behind its success", async () => {
     const manager = managed();
     const browser = blocking(manager);
     const flow = endOf(manager.startAuthorizationCode(NAME, codeConfig()));
-    await vi.waitFor(() => expect(browser.url()).toContain("state="));
+    await browser.opened;
+    expect(browser.url()).toContain("state=");
+    const completed = answered(engine, "completeOAuthFlow");
     await redirect(browser.url(), { code: "redirect-code" });
-    await vi.waitFor(() => expect(rowsOf(secretIdNow(engine))).toHaveLength(1));
+    await completed;
+    expect(rowsOf(secretIdNow(engine))).toHaveLength(1);
 
     browser.fail();
 
@@ -462,7 +486,8 @@ describe("a browser that fails to open behind another end", () => {
     const manager = managed();
     const browser = blocking(manager);
     const flow = endOf(manager.startAuthorizationCode(NAME, codeConfig()));
-    await vi.waitFor(() => expect(browser.url()).toContain("state="));
+    await browser.opened;
+    expect(browser.url()).toContain("state=");
     const restart = await manager.startAuthorizationCodeDeferred(NAME, codeConfig());
 
     browser.fail();
@@ -514,24 +539,24 @@ describe("an end without a row of the manager's", () => {
   it.each([
     {
       grant: "authorization_code",
-      start: async (manager: OAuthManager) =>
-        (await manager.startAuthorizationCodeDeferred(NAME, codeConfig())).completion,
+      start: (manager: OAuthManager): Promise<{ completion: Promise<void> }> =>
+        manager.startAuthorizationCodeDeferred(NAME, codeConfig()),
     },
     {
       grant: "device_code",
-      start: async (manager: OAuthManager) => {
+      start: (manager: OAuthManager): Promise<{ completion: Promise<void> }> => {
         deviceHandler = deviceAnswerHandler();
-        return (await manager.startDeviceCode(NAME, deviceConfig())).completion;
+        return manager.startDeviceCode(NAME, deviceConfig());
       },
     },
   ])("a flow cancelled while it waits leaves none ($grant)", async ({ start }) => {
     const manager = managed();
-    const flow = start(manager);
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    const { completion } = await start(manager);
+    expect(vi.getTimerCount()).toBe(1);
     await flushed();
     manager.cancelPendingFlows();
 
-    const { rows } = await endOf(flow);
+    const { rows } = await endOf(completion);
 
     await flushed();
     expect([rows, rowsOf(secretIdNow(engine)), told]).toEqual([[], [], []]);
@@ -541,15 +566,17 @@ describe("an end without a row of the manager's", () => {
     const request = heldRequest();
     const manager = managed();
     const first = endOf(deviceFlow(manager));
-    await vi.waitFor(() => expect(request.held()).toBe(true));
+    await request.arrived;
     let answerRestart: (() => void) | undefined;
+    const asked = deferred();
     deviceHandler = (req, res) => {
       answerRestart = () => {
         deviceAnswerHandler()(req, res);
       };
+      asked.resolve();
     };
     const restart = manager.startDeviceCode(NAME, deviceConfig());
-    await vi.waitFor(() => expect(answerRestart === undefined).toBe(false));
+    await asked.promise;
 
     request.answer(refusal("access_denied"));
 
@@ -584,7 +611,7 @@ describe("an end without a row of the manager's", () => {
     const before = countOf("audit_log");
     const flow = codeFlow(managed());
     flow.catch(() => undefined);
-    await vi.waitFor(() => expect(request.held()).toBe(true));
+    await request.arrived;
     await arrange();
     const trail = countOf("audit_log");
     request.answer(refusal("invalid_grant"));
@@ -671,14 +698,16 @@ describe("deviceTimeoutMs, a device flow's time bound", () => {
   it("ends the flow inside its pause, from the device start's answer on: one failed row (poll), the host told once, no timer left", async () => {
     fakeTimeouts();
     let answerStart: (() => void) | undefined;
+    const asked = deferred();
     deviceHandler = (req, res) => {
       answerStart = () => {
         deviceAnswerHandler({ interval: 60 })(req, res);
       };
+      asked.resolve();
     };
     const manager = managed({ deviceTimeoutMs: BOUND_MS });
     const starting = manager.startDeviceCode(NAME, deviceConfig());
-    await vi.waitFor(() => expect(answerStart === undefined).toBe(false));
+    await asked.promise;
     vi.advanceTimersByTime(2 * BOUND_MS);
     const armed = vi.spyOn(globalThis, "setTimeout");
     answerStart?.();
@@ -709,7 +738,7 @@ describe("deviceTimeoutMs, a device flow's time bound", () => {
       NAME,
       deviceConfig(),
     );
-    await vi.waitFor(() => expect(request.held()).toBe(true));
+    await request.arrived;
 
     const end = settling(completion);
 
@@ -730,7 +759,7 @@ describe("deviceTimeoutMs, a device flow's time bound", () => {
     const request = heldRequest();
     const manager = managed({ deviceTimeoutMs: BOUND_MS });
     const { completion } = await manager.startDeviceCode(NAME, deviceConfig());
-    await vi.waitFor(() => expect(request.held()).toBe(true));
+    await request.arrived;
     manager.cancelPendingFlows();
 
     vi.advanceTimersByTime(BOUND_MS);
@@ -748,13 +777,15 @@ describe("deviceTimeoutMs, a device flow's time bound", () => {
     const first = await manager.startDeviceCode(NAME, deviceConfig());
     const end = settling(first.completion);
     let answerRestart: (() => void) | undefined;
+    const asked = deferred();
     deviceHandler = (req, res) => {
       answerRestart = () => {
         deviceAnswerHandler({ interval: 60 })(req, res);
       };
+      asked.resolve();
     };
     const restart = manager.startDeviceCode(NAME, deviceConfig());
-    await vi.waitFor(() => expect(answerRestart === undefined).toBe(false));
+    await asked.promise;
 
     vi.advanceTimersByTime(BOUND_MS);
     await flushed();

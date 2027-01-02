@@ -300,28 +300,69 @@ export function makePerNameFakeEngine(): FakeEngine {
 }
 
 /**
+ * A promise and the call that settles it. A stub makes that call where its event arrives, and the
+ * row awaits the promise under its own time limit: a poll gives up after a second of real time.
+ */
+export function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+type EngineAnswer = "assertFlowPending" | "auditOAuthFlowFailure" | "completeOAuthFlow";
+
+/**
+ * Settles once the engine's next call of `method` has answered or thrown: what that call writes
+ * is then written. The call itself runs in its caller's turn, as it does unwatched.
+ */
+export function answered(engine: VaultEngine, method: EngineAnswer): Promise<void> {
+  const seam = engine as unknown as Record<EngineAnswer, (...args: unknown[]) => unknown>;
+  const call = seam[method].bind(engine);
+  const over = deferred();
+  const settle = (): void => {
+    over.resolve();
+  };
+  vi.spyOn(seam, method).mockImplementationOnce((...args) => {
+    let answer: unknown;
+    try {
+      answer = call(...args);
+    } finally {
+      void Promise.resolve(answer).then(settle, settle);
+    }
+    return answer;
+  });
+  return over.promise;
+}
+
+/**
  * Hold every `CallbackServer.start` inside the bind: the spy waits for
  * `releaseBind()` and then delegates to the real implementation, so a test can
- * observe a flow that has been started but has not yet bound its port.
+ * observe a flow that has been started but has not yet bound its port;
+ * `entered` settles as the first start reaches the bind.
  */
 export function gateCallbackServerStart(): {
   startSpy: MockInstance<CallbackServer["start"]>;
+  entered: Promise<void>;
   releaseBind: () => void;
 } {
   let releaseBind: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     releaseBind = resolve;
   });
+  const entered = deferred();
   const realStart = CallbackServer.prototype.start;
   const startSpy = vi.spyOn(CallbackServer.prototype, "start").mockImplementation(async function (
     this: CallbackServer,
     state: string,
     timeoutMs?: number,
   ) {
+    entered.resolve();
     await gate;
     return realStart.call(this, state, timeoutMs);
   });
-  return { startSpy, releaseBind };
+  return { startSpy, entered: entered.promise, releaseBind };
 }
 
 /** The `interval`, in seconds, whose pause `immediatePolls()` ends at once. */

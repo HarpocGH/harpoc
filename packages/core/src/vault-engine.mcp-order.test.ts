@@ -735,9 +735,16 @@ describe("a use whose pending connect a write cut", () => {
       let joined: Promise<McpResult> | undefined;
 
       await heldAtPublish(use, async () => {
-        const before = acquire.mock.calls.length;
+        const registry = registryOf(engine);
+        const seat = registry.acquire.bind(registry);
+        const joining = deferred<undefined>();
+        acquire.mockImplementationOnce((id, factory, current) => {
+          const entry = seat(id, factory, current);
+          joining.resolve(undefined);
+          return entry;
+        });
         joined = quiet(use());
-        await vi.waitFor(() => expect(acquire.mock.calls.length).toBeGreaterThan(before));
+        await joining.promise;
         await writer.rotateSecret(HANDLE, bytes(NEWER));
       });
       await joined;
